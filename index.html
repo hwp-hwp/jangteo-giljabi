@@ -1178,14 +1178,18 @@ function guessMap(head) {
 }
 
 /* ---- 자료 → 거래 목록 → 품목 집계 ---- */
-const mySrc = () => state.my.tab === "review" ? (state.my.src || "manual") : state.my.tab;
+// 판매 기록 출처: 직접 입력과 파일이 둘 다 있으면 마지막에 고른 쪽, 하나만 있으면 그쪽, 없으면 null
+function mySalesSrc() {
+  const my = state.my, hasM = my.rows.some((r) => toStr(r.n) && num(r.q)), hasF = !!(my.file && my.file.rows.length > 1);
+  if (hasM && hasF) return my.src === "file" ? "file" : "manual";
+  return hasF ? "file" : hasM ? "manual" : null;
+}
 function myTx() {
-  const my = state.my, tx = [];
-  if (mySrc() === "file") {
-    const f = my.file; if (!f) return { tx, err: "파일을 먼저 올려 주세요." };
-    const mp = f.map, body = f.rows.slice(1);
-    if (mp.item < 0) return { tx, err: "'품목' 열을 골라 주세요." };
-    if (mp.qty < 0 && mp.amt < 0) return { tx, err: "'수량'이나 '판매 금액' 열 가운데 하나는 골라 주세요." };
+  const my = state.my, tx = [], warn = [], src = mySalesSrc();
+  if (src === "file") {
+    const f = my.file, mp = f.map, body = f.rows.slice(1);
+    if (mp.item < 0) return { tx, src, warn, err: "파일에서 '품목' 열을 골라 주세요. 후기만으로 보려면 파일 대신 후기 칸만 채워 주세요." };
+    if (mp.qty < 0 && mp.amt < 0) warn.push("수량·금액 열이 없어 한 줄을 1개 판매로 셌습니다.");
     for (const r of body) {
       const n = toStr(r[mp.item]); if (!n || /^(합계|소계|총계|total)$/i.test(n)) continue;
       let q = mp.qty >= 0 ? num(r[mp.qty]) : null; const p = mp.price >= 0 ? num(r[mp.price]) : null; let a = mp.amt >= 0 ? num(r[mp.amt]) : null;
@@ -1193,15 +1197,15 @@ function myTx() {
       if (a == null && p != null) a = p * q;
       tx.push({ n, q, a, c: mp.cost >= 0 ? num(r[mp.cost]) : null, dt: mp.date >= 0 ? parseDT(r[mp.date]) : null, r: mp.rcpt >= 0 ? toStr(r[mp.rcpt]) : "" });
     }
-  } else {
+  } else if (src === "manual") {
     for (const r of my.rows) {
       const n = toStr(r.n), q = num(r.q), p = num(r.p); if (!n || !q) continue;
       tx.push({ n, q, a: p != null ? p * q : null, c: num(r.c), dt: null, r: "" });
     }
   }
-  return { tx, err: tx.length ? "" : "분석할 품목이 없습니다. 품목 이름과 판매량을 넣어 주세요." };
+  return { tx, src, warn, err: "" };
 }
-function myAgg(tx) {
+function myAgg(tx, src, warn0) {
   const by = new Map();
   for (const t of tx) {
     const o = by.get(t.n) || { n: t.n, q: 0, rev: 0, revOk: true, cs: 0, cq: 0 };
@@ -1231,7 +1235,7 @@ function myAgg(tx) {
     if (hs.length >= dts.length * 0.5) { res.hour = Array(24).fill(0); for (const t of hs) res.hour[t.dt.h] += val(t); }
     const mon = {}; for (const t of dts) { const k = `${t.dt.y}-${String(t.dt.mo).padStart(2, "0")}`; mon[k] = (mon[k] || 0) + val(t); }
     if (Object.keys(mon).length >= 2) res.month = Object.entries(mon).sort((a, b) => a[0].localeCompare(b[0]));
-  } else res.days = mySrc() === "file" ? null : num(state.my.days);
+  } else res.days = src === "file" ? null : num(state.my.days);
   const rc = tx.filter((t) => t.r);
   if (rc.length >= tx.length * 0.5) {
     const g = new Map(); for (const t of rc) { const o = g.get(t.r) || { a: 0, okA: true, set: new Set() }; if (t.a == null) o.okA = false; else o.a += t.a; o.set.add(t.n); g.set(t.r, o); }
@@ -1241,7 +1245,7 @@ function myAgg(tx) {
     const pc = new Map(); for (const o of tk) { const a = [...o.set].sort(); for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) { const k = a[i] + "\u0001" + a[j]; pc.set(k, (pc.get(k) || 0) + 1); } }
     res.pairs = [...pc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => [...k.split("\u0001"), v]);
   }
-  res.warn = [];
+  res.warn = [...(warn0 || [])];
   if (items.length < 3) res.warn.push("품목이 3개보다 적어 잘 팔리는 품목과 덜 팔리는 품목을 견주기 어렵습니다.");
   if (res.days != null && res.days < 14) res.warn.push(`기간이 ${res.days}일뿐이라 날씨·행사 같은 우연한 변화가 크게 섞일 수 있습니다. 2주 이상 자료를 권합니다.`);
   if (!hasRev) res.warn.push("가격이나 금액이 없는 품목이 있어 판매량 기준으로 순위를 매겼습니다.");
@@ -1257,114 +1261,169 @@ const RV_TOPIC = [
   ["포장·들고 다니기", /포장.{0,6}(좋|편|깔끔)|들고 다니기 (좋|편)|간편/, /포장.{0,6}(불편|새|흘)|들고 다니기 (불편|힘)/],
   ["주차·찾아오기", /찾기 쉽|가깝|주차.{0,4}(편|쉽)/, /주차|찾기 (힘|어렵)|헤맸|헤매/],
 ];
-function myReviews(text, items) {
+function myReviews(text, items, ci) {
   const L = toStr(text).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   if (!L.length) return null;
   const t = RV_TOPIC.map(([k]) => ({ k, pos: 0, neg: 0 }));
-  for (const s of L) RV_TOPIC.forEach(([, p, n], i) => { if (n.test(s)) t[i].neg++; else if (p.test(s)) t[i].pos++; });
-  const ment = (items || []).map((i) => ({ n: i.n, c: L.filter((s) => s.includes(i.n.replace(/\(.*\)/, "").trim())).length })).filter((x) => x.c).sort((a, b) => b.c - a.c);
-  return { n: L.length, t, ment };
+  let posL = 0, negL = 0;
+  const isNeg = (s) => RV_TOPIC.some(([, , n]) => n.test(s)), isPos = (s) => !isNeg(s) && RV_TOPIC.some(([, p]) => p.test(s));
+  for (const s of L) { RV_TOPIC.forEach(([, p, n], i) => { if (n.test(s)) t[i].neg++; else if (p.test(s)) t[i].pos++; }); if (isNeg(s)) negL++; else if (isPos(s)) posL++; }
+  // 품목 찾기: 판매 기록 품목 + 업종 예시 품목 + 신상품 표의 품목 키워드 (두 글자 이상)
+  const vocab = [...new Set([...(items || []).map((i) => i.n), ...MY_SAMPLE[ci].map((x) => x[0]), ...IDEAS.filter((r) => r[0] === ci && r[1]).flatMap((r) => r[1].split("|"))]
+    .map((n) => n.replace(/\s*\([^()]*\)\s*$/, "").trim()).filter((n) => n.length >= 2))];
+  let ment = vocab.map((n) => ({ n, c: L.filter((s) => s.includes(n)).length, p: L.filter((s) => s.includes(n) && isPos(s)).length, g: L.filter((s) => s.includes(n) && isNeg(s)).length })).filter((x) => x.c);
+  ment = ment.filter((x) => !ment.some((y) => y !== x && y.n.includes(x.n) && y.c >= x.c)).sort((a, b) => b.p - a.p || b.c - a.c);
+  return { n: L.length, t, posL, negL, ment };
 }
 
-/* ---- 방안 만들기: 내 판매 기록 × 시장 성격 × 업종 판정 × 예산 구간 ---- */
+/* ---- 방안 만들기: 내 자료 × 시장 성격 × 업종 판정 × 예산 구간 ----
+   방안마다 세 구간(50만 원 이하 / 50~100만 원 / 100~200만 원)의 판을 따로 두고, 고른 구간의 판만 쓴다.
+   그 구간에 맞는 판이 없으면(null) 그 방안은 넣지 않는다. 같은 종류의 방안은 한 블록에 묶는다. */
 function myPlans(res, rv, m, cats, ci, ctx) {
   const ty = effType(m), gi = groupOf(ci), tier = tierOf(ctx.budget), c = cats[ci];
   const food = gi === 1 || ci === 3 || (ci <= 2 && ty === "먹거리·외식형");
-  const items = res.items, best = items[0], P = [];
-  const per = res.days ? `${res.days}일` : "입력한 기간";
+  const items = res ? res.items : [], P = [];
+  const fit = (ch) => PAID_FIT[ch].includes(ci);
+  const top = items[0] || (rv && rv.ment[0] ? { n: rv.ment[0].n, rv: rv.ment[0] } : null);
+  const per = res && res.days ? `${res.days}일` : "입력한 기간";
   const shTxt = (i) => `${res.key === "rev" ? "매출" : "판매량"}의 ${pct(i.sh, 0)} (${i.rk}위/${items.length}개)`;
-  const ev = "가설(내 판매 기록으로 고른 방안 · 효과는 다음 기록으로 확인)";
-  const cost = (n, lo, hi, note) => `${n} · ${hi === 0 ? "비용 없음" : `월 ${lo}~${hi}만 원`}(${note || "설계자 추정"})`;
-  const weak = items.length >= 3 ? items.filter((i) => i.g === "C" && i !== best).slice(-2).reverse() : [];
+  const topWhy = !top ? "" : top.rv ? `후기 ${rv.n}줄 가운데 ${top.rv.c}줄에 나온 품목(칭찬 ${top.rv.p}줄)` : `${per} ${shTxt(top)}로 1위`;
+  const ev = res ? "가설(내 판매 기록으로 고른 방안 · 효과는 다음 기록으로 확인)" : "가설(손님 후기로 고른 방안 · 판매 기록을 넣으면 품목 비교까지 합니다)";
+  const mkt = c && c.rel != null ? ` 내 업종 ${c.name}은 이 시장에서 보통 시장의 ${c.rel.toFixed(2)}배(${c.verdict})${c.verdict === "과밀" ? "라 이웃 점포와 구별되는 대표 품목이 더 중요하다" : ""}.` : "";
+  const W = (n, lo, hi) => ({ n, lo, hi }), WEB = "웹 공개 단가 기준 대략치";
+  const cost = (v) => `${v.c.n} · ${v.c.hi === 0 ? "비용 없음" : `월 ${v.c.lo}~${v.c.hi}만 원`}(${v.note || "설계자 추정"})`;
+  // arr = [50만 원 이하 판, 50~100만 원 판, 100~200만 원 판]
+  const add = (base, arr) => { const v = arr[tier - 1]; if (v && v.c) P.push({ tool: "x", ev, ...base, ...v, scale: cost(v) }); };
+  const bu = (k, t) => (BASE_UP[k] || [])[t];
+  const TN = top ? top.n : "", TJ = (p) => top ? jo(top.n, p) : "";
+
+  // A) 1위 품목 알리기
+  if (top) {
+    const sv = fit("short");
+    add({ t: sv ? `'${TN}'${TJ("을")} 릴스·쇼츠 첫 장면에` : `'${TN}'${TJ("을")} 지도 앱 대표 사진으로`, why: `${TN}: ${topWhy}. 이미 손님이 고른 품목이라 처음 보는 손님도 고르기 쉽다(가설).${mkt}`,
+      who: "SNS·지도 앱으로 가게를 처음 보는 손님", steps: ["1단계: 보여 줄 장면·사진 정하기(만드는 손, 담는 순간, 가격표)", `2단계: 올리고 2주 동안 ${TN} 판매 수와 '보고 왔다'는 손님 수 세기`], kpi: `조회 수, ${TN} 판매 수` },
+      sv ? [
+        { todo: `휴대폰으로 ${TN}${TJ("이")} 만들어지거나 담기는 장면을 세로 15초로 찍어 주 2편 올린다.\n첫 2초에 ${TN}${TJ("과")} 가격을 보여 주고, 마지막에 ${m.n} 안 위치를 넣는다.`, c: CH.short.lv[1] },
+        { todo: `직접 찍은 원본을 편집 업체에 맡겨 월 6~8편을 받는다. 모든 영상의 첫 장면에 ${TN}${TJ("을")} 넣는다.\n주 2편씩 올리고 영상별 조회 수와 ${TN} 판매 수를 같이 적는다.`, c: CH.short.lv[2], note: WEB },
+        { todo: `숏폼 제작 업체에 촬영부터 맡겨 ${TN}${TJ("이")} 만들어지는 과정과 손님 반응을 담은 영상 월 4~5편을 받는다.\n반응이 가장 좋은 영상 1편은 플레이스·당근 광고 소재로도 쓴다.`, c: CH.short.lv[3], note: WEB }]
+      : [
+        { todo: `네이버 스마트플레이스·당근 비즈프로필의 첫 사진을 ${TN}${TJ("으로")} 바꾸고 가격을 함께 적는다.\n가게 소개 첫 줄에 '${TN} 잘하는 집'을 쓴다.`, c: W("지도 앱 사진·소개 바꾸기", 0, 0) },
+        bu("place", 2) ? { todo: `사진 촬영 업체에 ${TN} 사진을 맡기고, 지도 앱 사진·소개·가격을 모두 새로 정리한다.\n첫 사진과 소개 첫 줄은 ${TN}이다.`, c: bu("place", 2) } : null,
+        fit("ad") ? { todo: `${TN} 사진을 앞세운 네이버 플레이스 광고를 하루 4~6만 원으로 운영하고 노출 지역을 옆 동네까지 넓힌다.\n클릭·전화·길찾기 수를 주마다 본다.`, c: CH.ad.lv[3], note: WEB } : null]);
+  }
+
+  // B) 1위 품목 × 시장 성격
+  if (top) {
+    const brand = bu("sign", 3);
+    const B = {
+      "먹거리·외식형": food ? {
+        base: { t: `'${TN}' 반 인분 컵 메뉴`, why: `시장 성격 '먹거리·외식형': 여러 가게를 돌며 조금씩 맛보려는 손님이 많다(가설). ${TN}${TJ("은")} ${topWhy}.`, kpi: "컵 메뉴 판매 수, 컵 사고 다른 메뉴도 산 손님 수" },
+        v: [{ todo: `${TN}${TJ("을")} 반 인분${top.p ? `(약 ${won(top.p * 0.55)})` : ""}으로 들고 다니기 쉬운 기성품 컵에 담아 판다.\n컵에 가게 이름·위치 스티커를 붙인다.`, c: TOOL.pack },
+          { todo: `반 인분 컵 전용 용기와 로고 스티커를 디자인 업체에 맡기고 1천 개 단위로 주문한다.\n가게 앞에 '컵 메뉴'만 모은 작은 메뉴판을 따로 단다.`, c: W("컵 전용 용기·스티커 디자인 외주 + 대량 주문", 50, 100) },
+          brand ? { todo: `반 인분 컵에 이름을 붙여 가게 대표 상품으로 만든다. 로고·전용 용기를 디자인하고, 가게 앞에 컵 메뉴만 내주는 테이크아웃 매대를 짠다.`, c: brand } : null] }
+        : { base: { t: `식사 손님이 들고 가기 쉬운 '${TN}' 소포장`, why: `시장 성격 '먹거리·외식형': 식사하러 왔다가 둘러보는 손님이 많다(가설). ${TN}${TJ("은")} ${topWhy}.`, kpi: "소포장 판매 수" },
+          v: [{ todo: `${TN}${TJ("을")} 한 손에 드는 작은 포장으로 만들어 입구 쪽에 둔다.`, c: TOOL.pack }, { todo: `${TN} 소포장 디자인을 외주로 맡기고 포장재를 대량 주문한다.`, c: bu("pack", 2) }, null] },
+      "관광지형": { base: { t: `'${TN}' 기념·선물 소포장`, why: `시장 성격 '관광지형': 외지 방문객이 들고 가기 쉬운 기념품을 찾는다(가설). ${TN}${TJ("은")} ${topWhy}.`, kpi: "선물 포장 판매 수, 택배 발송 건수" },
+        v: [{ todo: `${TN}${TJ("을")} 기성품 선물 상자에 담아 팔고, 무겁거나 상하기 쉬우면 택배를 안내한다.`, c: TOOL.pack },
+          { todo: `${m.n} 이름을 넣은 ${TN} 전용 선물 상자를 디자인 외주로 만들고 포장재를 대량 주문한다.`, c: bu("pack", 2) },
+          brand ? { todo: `${TN}${TJ("을")} 이름·로고가 있는 선물 상품으로 만들고, 가게 앞에 선물 상품만 올리는 매대를 짠다. 택배 발송도 함께 안내한다.`, c: brand } : null] },
+      "생활장보기형": { base: { t: `'${TN}' 1~2인 소포장과 단골 관리`, why: `시장 성격 '생활장보기형': 매일 장 보는 주민, 특히 1~2인 가구가 많다(가설). ${TN}${TJ("은")} ${topWhy}.`, kpi: "소포장 판매 수, 재방문 손님 수" },
+        v: [{ todo: `${TN}${TJ("을")} 1~2인 양으로 나눠 팔고, 카카오톡 채널로 '오늘 ${TN} 들어왔어요' 소식을 보낸다.`, c: TOOL.coupon },
+          bu("coupon", 2) ? { todo: `단골 적립 서비스를 쓰고, ${TN} 소포장을 살 때마다 적립해 준다. 주 1회 ${TN} 예약 주문을 받는다.`, c: bu("coupon", 2) } : null,
+          bu("coupon", 3) ? { todo: `단골 적립에 생일·재방문 쿠폰 자동 발송을 더하고, 쿠폰 상품은 ${TN}${TJ("으로")} 한다.`, c: bu("coupon", 3) } : null] },
+      "전문상품 목적구매형": { base: { t: `'${TN}' 묶음 구매`, why: `시장 성격 '전문상품 목적구매형': 일부러 고르러 온 손님이 한 번에 여러 개를 산다(가설). ${TN}${TJ("은")} ${topWhy}.`, kpi: "묶음 판매 수, 한 번에 2개 이상 산 손님 수" },
+        v: [{ todo: `${TN}${TJ("을")} 2개 이상 사면 깎아 주는 묶음 가격을 가격표 맨 위에 쓴다.`, c: TOOL.sign },
+          bu("parcel", 2) ? { todo: `멀리서 온 손님을 위해 ${TN} 묶음을 택배로 보내 준다. 포장재·보냉재를 대량으로 갖추고 택배사와 계약한다.`, c: bu("parcel", 2) } : null,
+          fit("live") ? { todo: `라이브커머스 지원사업 방송에서 ${TN} 묶음을 팔고, 방송 전후 숏폼 4편을 외주로 만든다.`, c: CH.live.lv[3], note: WEB } : null] },
+    }[ty] || { base: { t: `'${TN}' 소포장`, why: "시장 성격이 정해지지 않아 기본 방안만 골랐다(가설).", kpi: "소포장 판매 수" }, v: [{ todo: `${TN}${TJ("을")} 작은 양으로 나눠 처음 오는 손님이 부담 없이 사게 한다.`, c: TOOL.pack }, null, null] };
+    add({ ...B.base, who: ty ? TARGET[ty] : "처음 오는 손님", steps: ["1단계: 양·가격·포장(또는 업체) 정하기", "2단계: 판매 시작, 2주 동안 판매 수 기록"] }, B.v);
+  }
+
+  // C) 덜 팔리는 품목 살리기 (한 블록)
+  const weak = items.length >= 3 ? items.filter((i) => i.g === "C" && i !== top).slice(-2).reverse() : [];
   if (items.length >= 3 && !weak.length) weak.push(items[items.length - 1]);
-  const medP = median(items.map((i) => i.p)), medMr = median(items.map((i) => i.mr));
-  const mkt = c && c.rel != null ? `내 업종 ${c.name}${jo(c.name, "은")} 이 시장에서 보통 시장의 ${c.rel.toFixed(2)}배(${c.verdict})` : "";
-  // 1) 잘 팔리는 품목을 홍보 맨 앞에
-  if (best) {
-    const sv = PAID_FIT.short.includes(ci), lv = sv && tier > 1 ? CH.short.lv[tier] : null;
-    P.push({ tool: "x", t: sv ? `잘 팔리는 '${best.n}'${jo(best.n, "을")} 릴스·쇼츠 첫 장면에` : `잘 팔리는 '${best.n}'${jo(best.n, "을")} 지도 앱 대표 사진으로`,
-      why: `${best.n}${jo(best.n, "이")} ${per} ${shTxt(best)}로 1위. 이미 손님이 고른 품목이라 처음 보는 손님도 고르기 쉽다(가설).${c && c.verdict === "과밀" ? ` ${mkt}라 이웃 점포와 구별되는 대표 품목이 더 중요하다.` : mkt ? ` ${mkt}.` : ""}`,
-      who: "SNS·지도 앱으로 가게를 처음 보는 손님",
-      todo: !sv ? `네이버 스마트플레이스·당근 비즈프로필의 첫 사진을 ${best.n}${jo(best.n, "으로")} 바꾸고 가격을 함께 적는다.\n가게 소개 첫 줄에 '${best.n} 잘하는 집'을 쓴다.`
-        : tier === 1 ? `휴대폰으로 ${best.n}${jo(best.n, "이")} 만들어지거나 담기는 장면을 세로 15초로 찍어 주 2편 올린다.\n영상 첫 2초에 ${best.n}${jo(best.n, "과")} 가격을 보여 주고, 마지막에 ${m.n} 안 위치를 넣는다.`
-        : `${lv.n}${jo(lv.n, "으로")} 영상을 받되, 모든 영상의 첫 장면을 ${best.n}${jo(best.n, "으로")} 한다.\n${weak[0] ? `한 달에 1~2편은 ${best.n} 옆에 ${weak[0].n}${jo(weak[0].n, "을")} 함께 보여 준다.` : ""}\n영상별 조회 수와 ${best.n} 판매 수를 같이 적는다.`,
-      steps: ["1단계: 보여 줄 장면 정하기(만드는 손, 담는 순간, 가격표)", `2단계: 올리고 2주 동안 ${best.n} 판매 수와 '보고 왔다'는 손님 수 세기`],
-      kpi: `영상·사진 조회 수, ${best.n} 판매 수`, ev,
-      scale: !sv ? cost("스마트플레이스·당근 비즈프로필 사진 교체", 0, 0) : tier === 1 ? cost("휴대폰으로 직접 찍는 숏폼", 0, 0) : cost(lv.n, lv.lo, lv.hi, "웹 공개 단가 기준 대략치") });
+  if (weak.length) {
+    const medP = median(items.map((i) => i.p)), medMr = median(items.map((i) => i.mr));
+    const rx = (w) => res.hasCost && w.mr != null && w.mr < 0.2 ? `남는 몫이 ${pct(w.mr, 0)}로 적다 → 준비량을 절반으로 줄이고 그 자리에 ${TN}`
+      : res.hasCost && w.mr != null && medMr != null && w.mr >= Math.max(0.45, medMr) ? `남는 몫이 ${pct(w.mr, 0)}로 크다 → ${TN} 바로 옆 앞줄에 두고 ${TN} 산 손님에게 권하기`
+      : w.p != null && medP && w.p > medP * 1.3 ? `가격 ${won(w.p)}${jo(won(w.p), "이")} 다른 품목보다 높다 → 절반 양을 약 ${won(w.p * 0.55)}에 '맛보기 크기'로`
+      : `가격은 무난한데 덜 팔린다 → ${TN} 옆 앞줄로 옮기고 바쁜 시간에 ${food ? "맛보기" : "견본 보여 주기"}`;
+    const names = weak.map((w) => `'${w.n}'`).join("·");
+    add({ t: `덜 팔리는 ${names} 살리기`, why: weak.map((w) => `${w.n} ${shTxt(w)}${w.mr != null ? `, 남는 몫 ${pct(w.mr, 0)}` : ""}`).join(" / ") + ".", who: "이미 오는 손님",
+      steps: ["1단계: 품목마다 아래 처방 하나씩 적용", "2단계: 2주 뒤 그 품목 판매 수와 전체 매출 비교"], kpi: weak.map((w) => `${w.n} 판매 수`).join(", ") },
+      [{ todo: weak.map((w) => `· ${w.n}: ${rx(w)}`).join("\n"), c: food ? TOOL.taste : W("진열 바꾸기·작은 용량", 0, 20) },
+        fit("review") ? { todo: `${names}의 맛·양·포장을 손봐 다시 내놓고, 방문 체험단 10~15명에게 ${TN}${TJ("과")} 함께 맛보여 후기를 받는다.\n후기에서 나온 말로 이름·가격을 다시 정한다.`, c: CH.review.lv[2], note: WEB }
+          : food && bu("taste", 2) ? { todo: `시식대를 만들어 ${names}${jo(weak[weak.length - 1].n, "을")} 날마다 맛보게 한다.`, c: bu("taste", 2) }
+          : { todo: `가게 앞 조명·매대·가격표를 정비해 ${names}${jo(weak[weak.length - 1].n, "이")} 눈높이에 오게 다시 진열한다.`, c: CH.refresh.lv[2] },
+        null]);
   }
-  // 2) 잘 팔리는 품목 × 시장 성격
-  if (best) {
-    const pk = tier > 1 && BASE_UP.pack && BASE_UP.pack[tier] ? BASE_UP.pack[tier] : null;
-    const up = pk ? `\n포장은 외주로 ${best.n} 전용 컵·상자를 만든다.` : "";
-    const sc = pk ? cost(pk.n, pk.lo, pk.hi) : cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi);
-    const T = {
-      "먹거리·외식형": food
-        ? { t: `'${best.n}' 반 인분 컵 메뉴 만들기`, why: `시장 성격 '먹거리·외식형': 여러 가게를 돌며 조금씩 맛보려는 손님이 많다(가설). ${best.n}${jo(best.n, "은")} 이미 1위라 작은 양으로도 찾는다.`, todo: `${best.n}${jo(best.n, "을")} 반 인분${best.p ? `(약 ${won(best.p * 0.55)})` : ""}으로 들고 다니기 쉬운 컵에 담아 판다.\n컵에 가게 이름과 ${m.n} 안 위치 스티커를 붙인다.${weak[0] ? `\n${weak[0].n}${jo(weak[0].n, "을")} 조금 곁들인 맛보기 컵도 하나 만든다.` : ""}${up}`, kpi: "반 인분 컵 판매 수, 컵 사고 다른 메뉴도 산 손님 수" }
-        : { t: `식사 손님이 들고 가기 쉬운 '${best.n}' 소포장`, why: `시장 성격 '먹거리·외식형': 식사하러 왔다가 둘러보는 손님이 많다(가설).`, todo: `${best.n}${jo(best.n, "을")} 한 손에 들 수 있는 작은 포장으로 만들어 입구 쪽에 둔다.${up}`, kpi: "소포장 판매 수" },
-      "관광지형": { t: `'${best.n}' 기념·선물 소포장과 택배`, why: `시장 성격 '관광지형': 외지 방문객이 들고 가기 쉬운 기념품을 찾는다(가설).`, todo: `${best.n}${jo(best.n, "을")} 선물하기 좋은 작은 상자에 담아 판다.\n무겁거나 상하기 쉬우면 택배 발송을 안내한다.${up}`, kpi: "선물 포장 판매 수, 택배 발송 건수" },
-      "생활장보기형": { t: `'${best.n}' 1~2인 소포장과 단골 알림`, why: `시장 성격 '생활장보기형': 매일 장 보는 주민, 특히 1~2인 가구가 많다(가설).`, todo: `${best.n}${jo(best.n, "을")} 1~2인이 한 번에 먹을 양으로 나눠 판다.\n카카오톡 채널로 '오늘 ${best.n} 들어왔어요' 소식을 보낸다.${up}`, kpi: "소포장 판매 수, 채널 소식 보고 온 손님 수" },
-      "전문상품 목적구매형": { t: `'${best.n}' 묶음 구매 할인`, why: `시장 성격 '전문상품 목적구매형': 일부러 고르러 온 손님이 한 번에 여러 개를 산다(가설).`, todo: `${best.n}${jo(best.n, "을")} 2개 이상 사면 조금 깎아 주는 묶음 가격을 가격표 맨 위에 쓴다.\n멀리서 온 손님에게 택배를 안내한다.${up}`, kpi: "묶음 판매 수, 한 번에 2개 이상 산 손님 수" },
-    }[ty] || { t: `'${best.n}' 소포장 만들기`, why: "시장 성격이 정해지지 않아 기본 방안을 골랐다(가설).", todo: `${best.n}${jo(best.n, "을")} 작은 양으로 나눠 처음 오는 손님이 부담 없이 사게 한다.${up}`, kpi: "소포장 판매 수" };
-    P.push({ tool: "x", ...T, who: ty ? TARGET[ty] : "처음 오는 손님", steps: ["1단계: 양·가격·용기 정하고 포장재 준비", "2단계: 판매 시작, 하루 판매 수 기록"], ev, scale: sc });
+
+  // D) 세트 (실제로 같이 산 짝이 있으면 그것, 없으면 1위 + 덜 팔리는 품목). 1위 품목의 남는 몫이 적으면 그 이유도 함께 적는다
+  if (res && top && (weak[0] || res.pairs)) {
+    const pr = res.pairs && res.pairs[0] && res.pairs[0][2] >= 3 ? res.pairs[0] : null;
+    const a = pr ? pr[0] : TN, b = pr ? pr[1] : weak[0] && weak[0].n;
+    if (b) {
+      const lowM = top.mr != null && top.mr < 0.25 ? ` 1위 ${TN}${TJ("은")} 남는 몫이 ${pct(top.mr, 0)}로 적어, 세트로 남는 몫을 채운다.` : "";
+      const why = (pr ? `영수증 ${res.nRcpt}건 가운데 ${pr[2]}건에서 ${a}${jo(a, "과")} ${b}${jo(b, "을")} 함께 샀다.` : `잘 팔리는 ${a}에 덜 팔리는 ${b}${jo(b, "을")} 붙여 이미 오는 손님이 함께 사게 한다(가설).`) + lowM;
+      const dv = fit("deliv");
+      add({ t: `'${a}' + '${b}' 세트`, why, who: `${a}${jo(a, "을")} 사러 온 손님`, steps: ["1단계: 세트 구성·가격 정하기", "2단계: 2주 동안 세트 판매 수와 영수증당 품목 수 세기"], kpi: "세트 판매 수" },
+        [{ todo: `${a}+${b} 세트를 따로 사는 것보다 조금 싸게 만들어 가격표 맨 위에 쓴다. 세트에 이름을 붙인다.`, c: TOOL.sign },
+          dv ? { todo: `배달앱에 입점해 ${a}+${b} 세트를 대표 메뉴로 올리고 앱 안 광고를 켠다.`, c: CH.deliv.lv[2] } : { todo: `${a}+${b} 세트 전용 포장을 디자인 외주로 만들고 포장재를 대량 주문한다.`, c: bu("pack", 2) },
+          dv ? { todo: `배달앱 광고를 키우고, ${a}+${b} 세트 사진을 전문 촬영해 메뉴 맨 위에 올린다.`, c: CH.deliv.lv[3] } : null]);
+    }
   }
-  // 3) 덜 팔리는 품목 살리기 (원인 짐작 → 처방)
-  for (const w of weak) {
-    const why0 = `'${w.n}' ${shTxt(w)}${w.mr != null ? `, 남는 몫(마진) ${pct(w.mr, 0)}` : ""}${w.p != null && medP ? `, 가격 ${won(w.p)}(내 품목 가운데값 ${won(medP)})` : ""}.`;
-    if (res.hasCost && w.mr != null && w.mr < 0.2) P.push({ tool: "x", t: `'${w.n}' 줄이고 그 자리에 '${best.n}'`, why: why0 + " 팔려도 남는 게 적어 자리만 차지할 수 있다.", who: "이미 오는 손님",
-      todo: `2주 동안 ${w.n} 진열·준비량을 절반으로 줄이고, 그 자리에 ${best.n}${jo(best.n, "을")} 둔다.\n2주 뒤 전체 매출과 남는 몫을 비교해 계속 팔지 정한다.`, steps: ["1단계: 진열 바꾸고 날마다 매출 적기", "2단계: 2주 전후 매출·남는 몫 비교"], kpi: "전체 매출, 남는 몫", ev, scale: cost("진열 바꾸기", 0, 0) });
-    else if (res.hasCost && w.mr != null && medMr != null && w.mr >= Math.max(0.45, medMr)) P.push({ tool: "x", t: `남는 몫이 큰 '${w.n}' 더 보이게 하기`, why: why0 + " 덜 팔리지만 하나 팔 때 남는 몫이 커서 판매 수만 늘면 좋은 품목이다.", who: `${best.n}${jo(best.n, "을")} 사러 온 손님`,
-      todo: `${w.n}${jo(w.n, "을")} ${best.n} 바로 옆 앞줄에 둔다.\n${food ? "손님이 많은 시간에 작은 맛보기를 내놓는다." : "손님이 직접 보고 만져 볼 수 있게 견본을 꺼내 둔다."}\n${best.n} 산 손님에게 한마디 권한다.`, steps: ["1단계: 진열·맛보기 준비", "2단계: 2주 동안 판매 수 세기"], kpi: `${w.n} 판매 수`, ev, scale: food ? cost(TOOL.taste.n, TOOL.taste.lo, TOOL.taste.hi) : cost("진열 바꾸기", 0, 0) });
-    else if (w.p != null && medP && w.p > medP * 1.3) P.push({ tool: "x", t: `'${w.n}' 작은 용량으로 다시 내놓기`, why: why0 + " 다른 품목보다 비싸 처음 사는 손님이 망설일 수 있다.", who: "처음 오는 손님",
-      todo: `${w.n}${jo(w.n, "을")} 지금의 절반 양으로 약 ${won(w.p * 0.55)}에 판다. 원래 크기는 그대로 둔다.\n가격표에 '맛보기 크기'라고 적는다.`, steps: ["1단계: 작은 용량 가격·포장 정하기", "2단계: 2주 판매 수와 원래 크기 판매 수 비교"], kpi: `${w.n} 작은 용량 판매 수`, ev, scale: cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi) });
-    else P.push({ tool: "x", t: `'${w.n}' ${food ? "맛보기" : "직접 보여 주기"}${jo(food ? "맛보기" : "직접 보여 주기", "과")} 앞줄 진열`, why: why0 + " 가격은 무난한데 덜 팔려, 손님 눈에 덜 띄는 것일 수 있다(가설).", who: "지나가는 손님",
-      todo: `${w.n}${jo(w.n, "을")} ${best.n} 옆 앞줄로 옮긴다.\n${food ? "손님이 몰리는 시간에 맛보기를 내놓는다." : "쓰는 모습을 보여 주거나 견본을 꺼내 둔다."}\n2주 동안 판매 수를 센다.`, steps: ["1단계: 진열 옮기고 맛보기·견본 준비", "2단계: 2주 동안 판매 수 세기"], kpi: `${w.n} 판매 수`, ev, scale: food ? cost(TOOL.taste.n, TOOL.taste.lo, TOOL.taste.hi) : cost("진열 바꾸기", 0, 0) });
-  }
-  // 4) 세트: 실제로 같이 산 짝이 있으면 그것, 없으면 잘 팔리는 품목 + 덜 팔리는 품목
-  const pr = res.pairs && res.pairs[0] && res.pairs[0][2] >= 3 ? res.pairs[0] : null;
-  if (pr) P.push({ tool: "x", t: `자주 같이 사는 '${pr[0]}'·'${pr[1]}' 세트`, why: `영수증 ${res.nRcpt}건 가운데 ${pr[2]}건에서 함께 샀다. 한 영수증에 평균 ${res.perRcpt.toFixed(1)}개 품목.`, who: "이미 둘을 같이 사는 손님",
-    todo: `${pr[0]}+${pr[1]} 세트를 따로 사는 것보다 조금 싸게 만들어 가격표 맨 위에 쓴다.\n세트에 이름을 붙여 부르기 쉽게 한다.`, steps: ["1단계: 세트 가격·이름 정하기", "2단계: 2주 동안 세트 판매 수 세기"], kpi: "세트 판매 수, 영수증당 품목 수", ev, scale: cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi) });
-  else if (best && weak[0]) P.push({ tool: "x", t: `'${best.n}' + '${weak[0].n}' 세트`, why: `잘 팔리는 ${best.n}에 덜 팔리는 ${weak[0].n}${jo(weak[0].n, "을")} 붙여, 이미 오는 손님이 함께 사게 한다(가설).`, who: `${best.n}${jo(best.n, "을")} 사러 온 손님`,
-    todo: `${best.n}${jo(best.n, "을")} 사는 손님에게 ${weak[0].n}${jo(weak[0].n, "을")} 조금 싸게 묶어 판다${best.p && weak[0].p ? `(예: 따로 ${won(best.p + weak[0].p)} → 세트 ${won(best.p + weak[0].p * 0.8)})` : ""}.\n가격표 맨 위에 세트를 쓴다.`, steps: ["1단계: 세트 가격 정하고 가격표 바꾸기", "2단계: 2주 동안 세트 판매 수 세기"], kpi: `세트 판매 수, ${weak[0].n} 판매 수`, ev, scale: cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi) });
-  // 5) 남는 몫이 적은 1위 품목
-  if (best && best.mr != null && best.mr < 0.25) P.push({ tool: "x", t: `'${best.n}' 남는 몫 늘리기`, why: `1위 품목인데 남는 몫이 ${pct(best.mr, 0)}로 적다. 많이 팔수록 바쁘기만 할 수 있다.`, who: `${best.n}${jo(best.n, "을")} 사러 온 손님`,
-    todo: `가격을 바로 올리기보다 ${best.n}에 남는 몫이 큰 품목을 곁들인 세트를 만든다.\n재료를 묶어 사거나 포장 크기를 바꿔 원가를 줄일 곳을 찾는다.`, steps: ["1단계: 원가 항목 다시 적고 세트 구성 정하기", "2단계: 2주 동안 남는 몫 비교"], kpi: `${best.n} 남는 몫, 세트 판매 수`, ev, scale: cost("세트 구성·원가 점검", 0, 0) });
-  // 6) 신상품 아이디어 (업종_신상품아이디어.csv): 잘 팔리는 품목 이름과 시장 성격에 맞는 줄을 고른다
-  const tops = items.filter((i) => i.g === "A").slice(0, 3);
+
+  // E) 신상품 시험 (업종_신상품아이디어.csv에서 2~3가지를 한 블록에)
+  const tops = items.length ? items.filter((i) => i.g === "A").slice(0, 3) : rv ? rv.ment.slice(0, 3).map((x) => ({ n: x.n })) : [];
   const cand = IDEAS.filter((r) => r[0] === ci && (!r[2] || r[2] === ty)).map((r) => {
     const rx = r[1] ? new RegExp(r[1]) : null, hit = rx ? tops.find((i) => rx.test(i.n)) : null;
     return { r, hit, s: rx && !hit ? -1 : (hit ? 2 : 0) + (r[2] && r[2] === ty ? 1 : 0) };
-  }).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, 2);
-  for (const { r, hit } of cand) {
-    const lv = tier === 3 && BASE_UP.pack && BASE_UP.pack[3] ? BASE_UP.pack[3] : null;
-    P.push({ tool: "x", t: `신상품 시험: ${r[3]}`, why: `${hit ? `'${hit.n}'${jo(hit.n, "이")} 잘 팔려(${shTxt(hit)}) 같은 재료·손님으로 넓힐 수 있다. ` : ""}${r[4]}${r[2] ? ` · 시장 성격 '${r[2]}'에 맞춘 아이디어` : ""} (설계자 가설).`, who: ty ? TARGET[ty] : "새 손님",
-      todo: `${r[3]}${jo(r[3], "을")} 2주 동안 하루 정해 둔 양만 시험 판매한다.\n${best ? `${best.n} 옆에 두고, ` : ""}다 팔리는 시간을 적는다.\n반응이 좋으면 정식 메뉴로 올리고 숏폼·지도 앱 사진에 넣는다.`,
-      steps: ["1단계: 재료·가격·하루 수량 정하고 시험 판매", "2단계: 2주 판매 수와 다 팔린 시간 보고 계속할지 정하기"], kpi: "시험 판매 수, 다 팔린 날 수", ev: "가설(업종_신상품아이디어.csv, 설계자 가설)",
-      scale: lv ? cost(lv.n, lv.lo, lv.hi) : cost("신상품 시험 판매(재료·포장)", 10, 30) });
+  }).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, 3);
+  if (cand.length) {
+    const list = cand.map(({ r, hit }) => `· ${r[3]}: ${r[4]}${hit ? ` ('${hit.n}'${jo(hit.n, "이")} 잘 나가서)` : ""}`).join("\n");
+    add({ t: `신상품 ${cand.length}가지 시험`, why: `${top ? `${TN}: ${topWhy}. 같은 재료·같은 손님으로 넓힐 수 있는 상품을 골랐다. ` : ""}${ty ? `시장 성격 '${ty}'에 맞춘 아이디어(설계자 가설).` : "설계자 가설."}`, who: ty ? TARGET[ty] : "새 손님",
+      steps: ["1단계: 2주 동안 하루 정한 양만 시험 판매, 다 팔린 시간 적기", "2단계: 가장 잘 팔린 1가지만 남기기"], kpi: "시험 상품별 판매 수, 다 팔린 날 수", ev: "가설(업종_신상품아이디어.csv, 설계자 가설)" },
+      [{ todo: `${list}\n하나씩 2주 동안 하루 정한 양만 ${top ? `${TN} 옆에 두고 ` : ""}시험 판매한다.`, c: W("시험 판매 재료·기성품 포장", 10, 30) },
+        { todo: `${list}\n시험 판매 뒤 가장 잘 팔린 1가지는 전용 포장을 디자인 외주로 만들어 정식 메뉴로 올린다.`, c: W("시험 판매 + 정식 메뉴 1가지 전용 포장 디자인", 50, 100) },
+        bu("pack", 3) ? { todo: `${list}\n재료 시험부터 포장 디자인·소량 생산까지 맡겨 2가지를 정식 상품으로 만들고, 숏폼·지도 앱 첫 사진에 올린다.`, c: bu("pack", 3) } : null]);
   }
-  // 7) 요일·시간대
-  if (res.dowAvg) {
-    const open = res.dowAvg.map((v, k) => [v, k]).filter(([v]) => v != null && v > 0), avg = open.reduce((s, [v]) => s + v, 0) / (open.length || 1);
-    const low = open.sort((a, b) => a[0] - b[0])[0];
-    if (low && low[0] < avg * 0.8) P.push({ tool: "x", t: `손님이 적은 ${DOW[low[1]]}요일에 '${best.n}' 소식 보내기`, why: `${DOW[low[1]]}요일 하루 ${res.key === "rev" ? "매출" : "판매량"}이 평균의 ${pct(low[0] / avg, 0)}로 가장 적다.`, who: "카카오톡 채널·당근 이웃",
-      todo: `${DOW[low[1]]}요일 오전에 카카오톡 채널·당근 소식으로 '${DOW[low[1]]}요일만' ${best.n} 혜택(덤이나 작은 할인)을 알린다.\n4주 동안 ${DOW[low[1]]}요일 매출을 다른 요일과 비교한다.`, steps: ["1단계: 채널 만들고 혜택 정하기", `2단계: 4주 동안 ${DOW[low[1]]}요일 매출 비교`], kpi: `${DOW[low[1]]}요일 매출, 쿠폰 사용 수`, ev, scale: cost(TOOL.coupon.n, TOOL.coupon.lo, TOOL.coupon.hi) });
+
+  // F) 요일·시간대 (한 블록)
+  if (res && (res.dowAvg || res.hour)) {
+    let low = null, pk = null, avg = 0;
+    if (res.dowAvg) { const open = res.dowAvg.map((v, k) => [v, k]).filter(([v]) => v != null && v > 0); avg = open.reduce((s, [v]) => s + v, 0) / (open.length || 1); const l = open.sort((a, b) => a[0] - b[0])[0]; if (l && l[0] < avg * 0.8) low = l; }
+    if (res.hour) { const h = res.hour.map((v, k) => [v, k]).sort((a, b) => b[0] - a[0])[0]; if (h && h[0] > 0) pk = h; }
+    if (low || pk) {
+      const unit = res.key === "rev" ? "매출" : "판매량", ld = low ? DOW[low[1]] + "요일" : "";
+      const why = [low ? `${ld} 하루 ${unit}이 평균의 ${pct(low[0] / avg, 0)}로 가장 적다` : null, pk ? `${pk[1]}시대 ${unit}이 하루 중 가장 많다(${pct(pk[0] / res.hour.reduce((s, v) => s + v, 0), 0)})` : null].filter(Boolean).join(", ") + ".";
+      const ch = ty === "생활장보기형" && fit("dg") ? "dg" : fit("ad") ? "ad" : fit("dg") ? "dg" : null;
+      add({ t: [low ? `손님 적은 ${ld} 채우기` : null, pk ? `바쁜 ${pk[1]}시 준비` : null].filter(Boolean).join(" · "), why, who: "근처 손님", steps: ["1단계: 혜택·광고 시간·미리 담을 양 정하기", `2단계: 4주 동안 ${low ? ld + " 매출" : `${pk[1]}시대 판매 수`} 비교`], kpi: [low ? `${ld} 매출` : null, pk ? `${pk[1]}시대 판매 수` : null].filter(Boolean).join(", ") },
+        [{ todo: [low ? `${ld} 오전에 카카오톡 채널·당근 소식으로 '${ld}만' ${TN} 혜택(덤·작은 할인)을 알린다.` : null, pk ? `${pk[1]}시 30분 전까지 ${TN}${TJ("을")} 미리 담아 두고 '바로 가져가는 ${TN}' 안내를 붙인다.` : null].filter(Boolean).join("\n"), c: TOOL.coupon },
+          ch ? { todo: `${CH[ch].lv[2].n}${jo(CH[ch].lv[2].n, "으로")} 광고를 켜되, ${low ? `${ld}에 예산을 더 싣고` : `${pk[1]}시 전 1~2시간에 노출을 몰고`} 광고 첫 사진에는 ${TN}${TJ("을")} 쓴다.${pk ? `\n${pk[1]}시 전에는 ${TN}${TJ("을")} 미리 담아 둔다.` : ""}`, c: CH[ch].lv[2], note: WEB } : null,
+          ch ? { todo: `${CH[ch].lv[3].n}${jo(CH[ch].lv[3].n, "으로")} 노출 지역을 옆 동네까지 넓히고, ${low ? `${ld}·` : ""}한가한 시간대에 예산을 더 싣는다. 광고 첫 사진에는 ${TN}${TJ("을")} 쓴다.`, c: CH[ch].lv[3], note: WEB } : null]);
+    }
   }
-  if (res.hour) {
-    const pk = res.hour.map((v, h) => [v, h]).sort((a, b) => b[0] - a[0])[0];
-    if (pk && pk[0] > 0) P.push({ tool: "x", t: `가장 바쁜 ${pk[1]}시 전에 '${best.n}' 미리 담아 두기`, why: `${pk[1]}시대 ${res.key === "rev" ? "매출" : "판매량"}이 하루 중 가장 많다(${pct(pk[0] / res.hour.reduce((s, v) => s + v, 0), 0)}). 기다리다 돌아가는 손님을 줄인다.`, who: "바쁜 시간에 오는 손님",
-      todo: `${pk[1]}시 30분 전까지 ${best.n}${jo(best.n, "을")} 미리 포장해 두고, '바로 가져가는 ${best.n}' 안내를 붙인다.\n전화·카카오톡 예약 주문을 받아 둔다.`, steps: ["1단계: 미리 담을 양 정하기", "2단계: 2주 동안 바쁜 시간 판매 수 비교"], kpi: `${pk[1]}시대 판매 수`, ev, scale: cost("미리 포장·예약 주문", 0, 0) });
-  }
-  // 8) 손님 후기
-  if (rv) {
-    const NEG = { "맛·신선도": ["맛 지적이 나온 품목 점검", "후기에서 아쉽다고 한 품목의 재료·조리법·보관을 다시 점검한다.\n고친 뒤 후기 답글로 바뀐 점을 알린다."], "양·가격": ["가격 부담 줄이는 작은 용량·세트", "비싸다는 후기가 나온 품목에 작은 용량이나 세트 가격을 더한다.\n가격표에 양(g·개수)을 함께 적는다."], "친절·인심": ["응대 문구 정하기", "인사·권하는 말·마무리 말을 한 줄씩 정해 계산대에 붙여 둔다."], "기다림": ["바쁜 시간 미리 포장·예약 주문", "손님이 몰리는 시간 전에 미리 포장해 두고, 전화·카카오톡 예약 주문을 받는다."], "위생·청결": ["청결이 보이게 하기", "조리대·매대를 손님이 볼 수 있게 정리하고, 장갑·위생모를 쓴 모습을 사진으로 올린다."], "포장·들고 다니기": ["들고 다니기 좋은 용기로 바꾸기", "국물이 새지 않고 한 손에 드는 용기로 바꾼다."], "주차·찾아오기": ["찾아오는 길 사진 올리기", `지도 앱에 ${m.n} 입구에서 가게까지 오는 길을 사진 3장으로 올린다.${m.park === 0 ? " 이 시장은 전용 고객주차장이 없어 가까운 공영주차장도 적는다." : ""}`] };
+
+  // G) 손님 후기 (아쉬움 고치기 + 칭찬 쓰기를 한 블록에)
+  if (rv && (rv.posL || rv.negL)) {
+    const FIX = { "맛·신선도": "아쉽다는 품목의 재료·조리법·보관을 다시 점검하고, 고친 뒤 후기 답글로 알린다", "양·가격": "비싸다는 품목에 작은 용량이나 세트 가격을 더하고 가격표에 양(g·개수)을 적는다", "친절·인심": "인사·권하는 말·마무리 말을 한 줄씩 정해 계산대에 붙여 둔다", "기다림": "몰리는 시간 전에 미리 담아 두고 전화·카카오톡 예약 주문을 받는다", "위생·청결": "조리대·매대를 손님이 보게 정리하고 위생 장갑·모자를 쓴 모습을 사진으로 올린다", "포장·들고 다니기": "국물이 새지 않고 한 손에 드는 용기로 바꾼다", "주차·찾아오기": `지도 앱에 ${m.n} 입구에서 가게까지 오는 길을 사진 3장으로 올린다${m.park === 0 ? "(이 시장은 전용 고객주차장이 없어 가까운 공영주차장도 적는다)" : ""}` };
     const neg = rv.t.filter((x) => x.neg).sort((a, b) => b.neg - a.neg)[0], pos = rv.t.filter((x) => x.pos).sort((a, b) => b.pos - a.pos)[0];
-    if (neg && NEG[neg.k]) P.push({ tool: "x", t: `후기 아쉬움 '${neg.k}': ${NEG[neg.k][0]}`, why: `후기 ${rv.n}줄 가운데 ${neg.neg}줄이 '${neg.k}'${jo(neg.k, "을")} 아쉬워했다.`, who: "후기를 보고 오는 손님", todo: NEG[neg.k][1], steps: ["1단계: 고칠 점 정하고 바로 고치기", "2단계: 4주 뒤 같은 주제 아쉬움 후기 수 비교"], kpi: `'${neg.k}' 아쉬움 후기 수`, ev, scale: cost("후기 반영", 0, 0) });
-    if (pos) P.push({ tool: "x", t: `칭찬받은 '${pos.k}'${jo(pos.k, "을")} 가게 문구로`, why: `후기 ${rv.n}줄 가운데 ${pos.pos}줄이 '${pos.k}'${jo(pos.k, "을")} 칭찬했다.${rv.ment[0] ? ` 가장 많이 나온 품목은 '${rv.ment[0].n}'(${rv.ment[0].c}줄).` : ""}`, who: "처음 오는 손님",
-      todo: `손님이 쓴 칭찬 문장 1~2개를 그대로 입간판·지도 앱 소개 첫 줄에 옮긴다.${rv.ment[0] ? `\n${rv.ment[0].n} 사진 옆에 붙인다.` : ""}`, steps: ["1단계: 칭찬 문장 고르고 입간판·소개 바꾸기", "2단계: 2주 동안 처음 온 손님 수 세기"], kpi: "처음 온 손님 수", ev, scale: cost(TOOL.sign.n, TOOL.sign.lo, TOOL.sign.hi) });
+    const why = [pos ? `칭찬은 '${pos.k}'${jo(pos.k, "이")} 가장 많고(${pos.pos}줄)` : null, neg ? `아쉬움은 '${neg.k}'${jo(neg.k, "이")} 가장 많다(${neg.neg}줄)` : null].filter(Boolean).join(", ") + ` · 후기 ${rv.n}줄 기준.`;
+    const t1 = [neg ? `· 아쉬움 '${neg.k}': ${FIX[neg.k]}.` : null, pos ? `· 칭찬 '${pos.k}': 손님이 쓴 칭찬 문장 1~2개를 입간판·지도 앱 소개 첫 줄에 그대로 옮긴다.` : null].filter(Boolean).join("\n");
+    const rf = fit("review");
+    add({ t: `후기 반영: ${[pos ? `'${pos.k}' 살리기` : null, neg ? `'${neg.k}' 고치기` : null].filter(Boolean).join(" · ")}`, why, who: "후기를 보고 오는 손님", steps: ["1단계: 고칠 점은 바로 고치고, 칭찬 문장 고르기", "2단계: 4주 뒤 같은 주제의 칭찬·아쉬움 후기 수 비교"], kpi: [neg ? `'${neg.k}' 아쉬움 후기 수` : null, pos ? "처음 온 손님 수" : null].filter(Boolean).join(", ") },
+      [{ todo: t1, c: TOOL.sign },
+        rf ? { todo: `${t1}\n방문 체험단 10~15명에게 ${TN || "대표 품목"}${top ? TJ("을") : "을"} 경험하게 하고, ${pos ? `'${pos.k}'${jo(pos.k, "이")} 드러나는 ` : ""}후기를 받는다.${neg ? ` '${neg.k}'${jo(neg.k, "은")} 고친 뒤에 모은다.` : ""}`, c: CH.review.lv[2], note: WEB }
+          : bu("place", 2) ? { todo: `${t1}\n사진 촬영 업체에 맡겨 칭찬받은 점이 보이는 사진으로 지도 앱 사진·소개를 새로 정리한다.`, c: bu("place", 2) } : null,
+        rf ? { todo: `${t1}\n체험단 10명과 지역 인플루언서 1~2명에게 ${pos ? `'${pos.k}'${jo(pos.k, "을")} ` : ""}중심으로 소개를 부탁한다.${neg ? ` '${neg.k}'${jo(neg.k, "은")} 먼저 고친다.` : ""}`, c: CH.review.lv[3], note: WEB } : null]);
   }
-  // 9) 이웃 점포와 함께 (함께 사는 업종 짝, 업종_경쟁표.csv)
+
+  // H) 이웃 점포와 함께 (함께 사는 업종 짝, 업종_경쟁표.csv)
   const partner = compOf(ci).with.map((j) => cats[j]).filter((x) => x && !sameComp(ci, x.i) && x.count >= 1).sort((a, b) => (b.inS || 0) - (a.inS || 0))[0];
-  if (best && partner) P.push({ tool: "x", coop: true, t: `이웃 ${partner.name} 점포와 '${best.n}' 묶음`, why: `${partner.name}${jo(partner.name, "과")} ${c.name}${jo(c.name, "은")} 같은 손님이 함께 사는 업종(가설). 시장 안 ${partner.name} 약 ${Math.round(partner.count)}곳(계산값). 내 1위 품목으로 묶어야 손님이 반응한다.`,
-    who: "한 번에 여러 가지를 사려는 손님", todo: `가까운 ${partner.name} 점포 한 곳과 ${best.n}${jo(best.n, "을")} 넣은 묶음을 만든다.\n두 가게에 같은 안내를 붙이고, 누가 얼마를 할인할지 미리 정한다.`, steps: ["1단계: 이웃 점포와 묶음 구성·가격·나누는 방법 정하기", "2단계: 2주 동안 묶음 판매 수 세기"], kpi: "묶음 판매 수", ev: "가설(함께 사는 업종 짝은 설계자 가설)", scale: cost(TOOL.bundle.n, TOOL.bundle.lo, TOOL.bundle.hi) });
+  if (top && partner) add({ coop: true, t: `이웃 ${partner.name} 점포와 '${TN}' 묶음`, why: `${partner.name}${jo(partner.name, "과")} ${c.name}${jo(c.name, "은")} 같은 손님이 함께 사는 업종(가설). 시장 안 ${partner.name} 약 ${Math.round(partner.count)}곳(계산값). 손님이 이미 고르는 ${TN}${TJ("으로")} 묶는다.`,
+    who: "한 번에 여러 가지를 사려는 손님", steps: ["1단계: 이웃 점포와 묶음 구성·가격·나누는 방법 정하기", "2단계: 2주 동안 묶음 판매 수 세기"], kpi: "묶음 판매 수", ev: "가설(함께 사는 업종 짝은 설계자 가설)" },
+    [{ todo: `가까운 ${partner.name} 점포 한 곳과 ${TN}${TJ("을")} 넣은 묶음을 만든다.\n두 가게에 같은 안내를 붙이고 누가 얼마를 할인할지 미리 정한다.`, c: TOOL.bundle },
+      bu("bundle", 2) ? { todo: `가까운 ${partner.name} 점포와 ${TN} 묶음 전용 포장과 안내판을 함께 만들고 비용을 나눠 낸다.`, c: bu("bundle", 2) } : null, null]);
   return P;
 }
 
@@ -1374,49 +1433,65 @@ function myBars(rows, f, extra) {
   return `<div class="bars">${rows.map(([l, v, tag, me]) => `<div class="brow${me ? " me" : ""}"><span title="${esc(l)}">${esc(l)}</span><span class="bb"><span class="b1" style="width:${((v || 0) / mx * 100).toFixed(1)}%"></span></span><span class="tag">${tag != null ? tag : f(v)}</span></div>`).join("")}</div>${extra || ""}`;
 }
 function myText(res, rv) {
-  const L = [`[내 가게 판매 기록 요약] 기간 ${res.days ? res.days + "일" : "미상"}, 품목 ${res.items.length}개, 기준 ${res.key === "rev" ? "매출" : "판매량"}`];
-  for (const i of res.items.slice(0, 15)) L.push(`${i.rk}. ${i.n}: 판매 ${fmt(i.q)}개${i.rev != null ? `, 매출 ${won(i.rev)}` : ""}${i.p != null ? `, 평균 가격 ${won(i.p)}` : ""}, 비중 ${pct(i.sh, 1)}, 등급 ${i.g}${i.mr != null ? `, 남는 몫 ${pct(i.mr, 0)}` : ""}`);
-  if (res.dowAvg) L.push("요일별 하루 평균: " + res.dowAvg.map((v, k) => `${DOW[k]} ${v == null ? "–" : fmt(v)}`).join(", "));
-  if (res.hour) L.push("시간대: " + res.hour.map((v, h) => v ? `${h}시 ${fmt(v)}` : null).filter(Boolean).join(", "));
-  if (res.month) L.push("월별: " + res.month.map(([k, v]) => `${k} ${fmt(v)}`).join(", "));
-  if (res.pairs && res.pairs.length) L.push(`영수증 ${res.nRcpt}건, 영수증당 품목 ${res.perRcpt.toFixed(1)}개${res.ticket ? `, 객단가 ${won(res.ticket)}` : ""}, 자주 같이 산 짝: ${res.pairs.map((p) => `${p[0]}+${p[1]} ${p[2]}건`).join(", ")}`);
-  if (rv) L.push(`손님 후기 ${rv.n}줄: ${rv.t.filter((x) => x.pos || x.neg).map((x) => `${x.k} 칭찬 ${x.pos}·아쉬움 ${x.neg}`).join(", ")}`);
+  const L = [];
+  if (res) {
+    L.push(`[내 가게 판매 기록 요약] 기간 ${res.days ? res.days + "일" : "미상"}, 품목 ${res.items.length}개, 기준 ${res.key === "rev" ? "매출" : "판매량"}`);
+    for (const i of res.items.slice(0, 15)) L.push(`${i.rk}. ${i.n}: 판매 ${fmt(i.q)}개${i.rev != null ? `, 매출 ${won(i.rev)}` : ""}${i.p != null ? `, 평균 가격 ${won(i.p)}` : ""}, 비중 ${pct(i.sh, 1)}, 등급 ${i.g}${i.mr != null ? `, 남는 몫 ${pct(i.mr, 0)}` : ""}`);
+    if (res.dowAvg) L.push("요일별 하루 평균: " + res.dowAvg.map((v, k) => `${DOW[k]} ${v == null ? "–" : fmt(v)}`).join(", "));
+    if (res.hour) L.push("시간대: " + res.hour.map((v, h) => v ? `${h}시 ${fmt(v)}` : null).filter(Boolean).join(", "));
+    if (res.month) L.push("월별: " + res.month.map(([k, v]) => `${k} ${fmt(v)}`).join(", "));
+    if (res.pairs && res.pairs.length) L.push(`영수증 ${res.nRcpt}건, 영수증당 품목 ${res.perRcpt.toFixed(1)}개${res.ticket ? `, 객단가 ${won(res.ticket)}` : ""}, 자주 같이 산 짝: ${res.pairs.map((p) => `${p[0]}+${p[1]} ${p[2]}건`).join(", ")}`);
+  } else L.push("[내 가게 판매 기록] 없음");
+  if (rv) {
+    L.push(`[손님 후기 ${rv.n}줄] 칭찬 ${rv.posL}줄, 아쉬움 ${rv.negL}줄. 주제별: ${rv.t.filter((x) => x.pos || x.neg).map((x) => `${x.k} 칭찬 ${x.pos}·아쉬움 ${x.neg}`).join(", ") || "없음"}`);
+    if (rv.ment.length) L.push("후기에 나온 품목: " + rv.ment.slice(0, 8).map((x) => `${x.n} ${x.c}줄(칭찬 ${x.p}·아쉬움 ${x.g})`).join(", "));
+  }
   return L.join("\n");
 }
 function myResult() {
-  const { m, cats } = MC, my = state.my, { tx, err } = myTx();
+  const { m, cats } = MC, my = state.my, { tx, src, warn, err } = myTx();
   if (err) return `<p class="notice">${esc(err)}</p>`;
-  const res = myAgg(tx), rv = myReviews(my.review, res.items), plans = myPlans(res, rv, m, cats, state.cat, state.ctx);
+  const res = tx.length ? myAgg(tx, src, warn) : null, rv = myReviews(my.review, res ? res.items : null, state.cat);
+  if (!res && !rv) return `<p class="notice">분석할 자료가 없습니다. 판매 기록(직접 입력이나 파일)과 손님 후기 가운데 하나만 넣어도 분석합니다.</p>`;
+  const plans = myPlans(res, rv, m, cats, state.cat, state.ctx);
   state.my.last = { res, rv, plans };
-  const it = res.items, unit = res.key === "rev" ? (v) => won(v) : (v) => fmt(v) + "개";
-  const tiles = [["기간", res.days ? `${res.days}일` : "–", res.days ? (res.dow ? "판매 기록 날짜 기준" : "직접 입력") : "날짜 열 없음"], ["품목", `${it.length}개`, `A등급 ${it.filter((i) => i.g === "A").length}개`],
-    [res.key === "rev" ? "총매출" : "총 판매량", unit(res.total), res.days ? `하루 평균 ${unit(res.total / res.days)}` : ""],
-    res.nRcpt ? ["객단가", res.ticket ? won(res.ticket) : "–", `영수증 ${fmt(res.nRcpt)}건 · 평균 ${res.perRcpt.toFixed(1)}개`] : ["1위 품목", esc(it[0].n), pct(it[0].sh, 0)]];
-  let h = (res.warn.length ? `<p class="notice">${res.warn.map(esc).join("<br>")}</p>` : "")
-    + `<div class="tiles" style="margin-top:0">${tiles.map(([k, v, s]) => `<div class="tile"><span>${k}</span><b>${v}</b><small>${s}</small></div>`).join("")}</div>`
-    + `<p class="sec"><span>품목 순위 (${res.key === "rev" ? "매출" : "판매량"} 기준)</span><span>A: 누적 70%까지 · B: 90%까지 · C: 나머지</span></p>`
-    + myBars(it.slice(0, 12).map((i) => [i.n, i[res.key], `${pct(i.sh, 0)} <span class="grade g${i.g}">${i.g}</span>`, i.rk === 1]), unit, it.length > 12 ? `<p class="sub">외 ${it.length - 12}개 품목</p>` : "");
-  if (res.hasCost) {
-    const mq = median(it.map((i) => i.sh)), mm = median(it.map((i) => i.mr));
-    const lab = (i) => i.mr == null ? "–" : i.sh >= mq ? (i.mr >= mm ? "효자 (많이 팔리고 많이 남음)" : "손님 부르는 품목 (많이 팔리나 적게 남음)") : (i.mr >= mm ? "숨은 보석 (덜 팔리나 많이 남음)" : "점검 대상 (덜 팔리고 적게 남음)");
-    h += `<p class="sec"><span>판매 × 남는 몫</span><span>기준: 내 품목 가운데값</span></p><div class="tablewrap"><table style="min-width:0"><thead><tr><th>품목</th><th class="r">비중</th><th class="r">남는 몫</th><th>구분</th></tr></thead><tbody>${it.slice(0, 12).map((i) => `<tr><td>${esc(i.n)}</td><td class="r">${pct(i.sh, 0)}</td><td class="r">${pct(i.mr, 0)}</td><td>${lab(i)}</td></tr>`).join("")}</tbody></table></div>`;
+  const used = [res ? (src === "file" ? `파일 '${my.file.name}'` : "직접 입력한 판매 기록") : null, rv ? `손님 후기 ${rv.n}줄` : null].filter(Boolean).join(" + ");
+  let h = `<p class="sub">분석에 쓴 자료: <b>${esc(used)}</b>${!res ? " · 판매 기록을 넣으면 잘 팔리는 품목과 덜 팔리는 품목도 견줍니다." : !rv ? " · 손님 후기를 넣으면 칭찬·아쉬움도 함께 반영합니다." : ""}</p>`;
+  const tile = (arr) => `<div class="tiles" style="margin-top:0">${arr.map(([k, v, s]) => `<div class="tile"><span>${k}</span><b>${v}</b><small>${s}</small></div>`).join("")}</div>`;
+  if (res) {
+    const it = res.items, unit = res.key === "rev" ? (v) => won(v) : (v) => fmt(v) + "개";
+    h += (res.warn.length ? `<p class="notice">${res.warn.map(esc).join("<br>")}</p>` : "")
+      + tile([["기간", res.days ? `${res.days}일` : "–", res.days ? (res.dow ? "판매 기록 날짜 기준" : "직접 입력") : "날짜 열 없음"], ["품목", `${it.length}개`, `A등급 ${it.filter((i) => i.g === "A").length}개`],
+        [res.key === "rev" ? "총매출" : "총 판매량", unit(res.total), res.days ? `하루 평균 ${unit(res.total / res.days)}` : ""],
+        res.nRcpt ? ["객단가", res.ticket ? won(res.ticket) : "–", `영수증 ${fmt(res.nRcpt)}건 · 평균 ${res.perRcpt.toFixed(1)}개`] : ["1위 품목", esc(it[0].n), pct(it[0].sh, 0)]])
+      + `<p class="sec"><span>품목 순위 (${res.key === "rev" ? "매출" : "판매량"} 기준)</span><span>A: 누적 70%까지 · B: 90%까지 · C: 나머지</span></p>`
+      + myBars(it.slice(0, 12).map((i) => [i.n, i[res.key], `${pct(i.sh, 0)} <span class="grade g${i.g}">${i.g}</span>`, i.rk === 1]), unit, it.length > 12 ? `<p class="sub">외 ${it.length - 12}개 품목</p>` : "");
+    if (res.hasCost) {
+      const mq = median(it.map((i) => i.sh)), mm = median(it.map((i) => i.mr));
+      const lab = (i) => i.mr == null ? "–" : i.sh >= mq ? (i.mr >= mm ? "효자 (많이 팔리고 많이 남음)" : "손님 부르는 품목 (많이 팔리나 적게 남음)") : (i.mr >= mm ? "숨은 보석 (덜 팔리나 많이 남음)" : "점검 대상 (덜 팔리고 적게 남음)");
+      h += `<p class="sec"><span>판매 × 남는 몫</span><span>기준: 내 품목 가운데값</span></p><div class="tablewrap"><table style="min-width:0"><thead><tr><th>품목</th><th class="r">비중</th><th class="r">남는 몫</th><th>구분</th></tr></thead><tbody>${it.slice(0, 12).map((i) => `<tr><td>${esc(i.n)}</td><td class="r">${pct(i.sh, 0)}</td><td class="r">${pct(i.mr, 0)}</td><td>${lab(i)}</td></tr>`).join("")}</tbody></table></div>`;
+    }
+    if (res.dowAvg) h += `<p class="sec"><span>요일별 하루 평균</span></p>` + myBars([1, 2, 3, 4, 5, 6, 0].map((k) => [DOW[k] + "요일", res.dowAvg[k] || 0, res.dowAvg[k] == null ? "기록 없음" : null]), unit);
+    if (res.hour) { const hs = res.hour.map((v, k) => [k, v]).filter(([, v]) => v > 0); h += `<p class="sec"><span>시간대별 합계</span></p>` + myBars(hs.map(([k, v]) => [`${k}시`, v]), unit); }
+    if (res.month) h += `<p class="sec"><span>월별 합계</span></p>` + myBars(res.month.map(([k, v]) => [k, v]), unit);
+    if (res.pairs && res.pairs.length) h += `<p class="sec"><span>자주 같이 산 품목</span><span>영수증 ${fmt(res.nRcpt)}건</span></p><ul class="plain sub">${res.pairs.map((p) => `<li>${esc(p[0])} + ${esc(p[1])} · ${p[2]}건</li>`).join("")}</ul>`;
   }
-  if (res.dowAvg) h += `<p class="sec"><span>요일별 하루 평균</span></p>` + myBars([1, 2, 3, 4, 5, 6, 0].map((k) => [DOW[k] + "요일", res.dowAvg[k] || 0, res.dowAvg[k] == null ? "기록 없음" : null]), unit);
-  if (res.hour) { const hs = res.hour.map((v, k) => [k, v]).filter(([, v]) => v > 0); h += `<p class="sec"><span>시간대별 합계</span></p>` + myBars(hs.map(([k, v]) => [`${k}시`, v]), unit); }
-  if (res.month) h += `<p class="sec"><span>월별 합계</span></p>` + myBars(res.month.map(([k, v]) => [k, v]), unit);
-  if (res.pairs && res.pairs.length) h += `<p class="sec"><span>자주 같이 산 품목</span><span>영수증 ${fmt(res.nRcpt)}건</span></p><ul class="plain sub">${res.pairs.map((p) => `<li>${esc(p[0])} + ${esc(p[1])} · ${p[2]}건</li>`).join("")}</ul>`;
-  if (rv) h += `<p class="sec"><span>손님 후기 ${rv.n}줄 (단순 낱말 규칙)</span></p><div class="tablewrap"><table style="min-width:0"><thead><tr><th>주제</th><th class="r">칭찬</th><th class="r">아쉬움</th></tr></thead><tbody>${rv.t.filter((x) => x.pos || x.neg).map((x) => `<tr><td>${x.k}</td><td class="r">${x.pos}</td><td class="r">${x.neg}</td></tr>`).join("") || `<tr><td colspan="3">주제 낱말이 나온 후기가 없습니다.</td></tr>`}</tbody></table></div>`;
-  h += `<p class="sec" style="margin-top:14px"><span>💡 내 판매 기록으로 고른 방안 · ${plans.length}개</span><span>${esc(BUDGETS[tierOf(state.ctx.budget) - 1])} · ${esc(effType(m) || "성격 미정")}</span></p>`
-    + `<p class="sub">잘 팔리는 품목은 더 앞세우고, 덜 팔리는 품목은 원인을 짐작해 처방합니다. 시장 성격과 내 업종 판정, 고른 예산 구간을 함께 반영했습니다.</p>`
-    + `<div class="plans">${planGroups(plans)}</div>`
-    + (hasAI() ? `<div class="row" style="justify-content:flex-start"><button class="btn dark" id="my-ai" type="button">AI 맞춤 분석</button><span class="sub">판매 기록 요약표와 시장 진단만 Claude에 보냅니다.</span></div><div id="my-ai-out" class="askout" hidden></div>` : "")
+  if (rv) {
+    if (!res) h += tile([["후기", `${rv.n}줄`, "한 줄에 하나"], ["칭찬", `${rv.posL}줄`, "칭찬 낱말만 있는 줄"], ["아쉬움", `${rv.negL}줄`, "아쉬움 낱말이 있는 줄"], ["가장 많이 나온 품목", rv.ment[0] ? esc(rv.ment[0].n) : "–", rv.ment[0] ? `${rv.ment[0].c}줄 · 칭찬 ${rv.ment[0].p}줄` : "품목 이름을 찾지 못함"]]);
+    h += `<p class="sec"><span>손님 후기 ${rv.n}줄 (단순 낱말 규칙)</span></p><div class="tablewrap"><table style="min-width:0"><thead><tr><th>주제</th><th class="r">칭찬</th><th class="r">아쉬움</th></tr></thead><tbody>${rv.t.filter((x) => x.pos || x.neg).map((x) => `<tr><td>${x.k}</td><td class="r">${x.pos}</td><td class="r">${x.neg}</td></tr>`).join("") || `<tr><td colspan="3">주제 낱말이 나온 후기가 없습니다.</td></tr>`}</tbody></table></div>`;
+    if (rv.ment.length) h += `<p class="sub">후기에 나온 품목: ${rv.ment.slice(0, 6).map((x) => `${esc(x.n)} ${x.c}줄(칭찬 ${x.p}·아쉬움 ${x.g})`).join(", ")}</p>`;
+  }
+  h += `<p class="sec" style="margin-top:14px"><span>💡 내 자료로 고른 방안 · ${plans.length}개</span><span>${esc(BUDGETS[tierOf(state.ctx.budget) - 1])} · ${esc(effType(m) || "성격 미정")}</span></p>`
+    + `<p class="sub">방안마다 고른 예산 구간의 판만 보여 줍니다. 그 구간에 맞는 판이 없는 방안은 넣지 않았습니다.</p>`
+    + (plans.length ? `<div class="plans">${planGroups(plans)}</div>` : `<p class="notice">이 예산 구간에 맞는 방안이 없습니다. 다른 구간을 골라 보세요.</p>`)
+    + (hasAI() ? `<div class="row" style="justify-content:flex-start"><button class="btn dark" id="my-ai" type="button">AI 맞춤 분석</button><span class="sub">내 자료 요약표와 시장 진단만 Claude에 보냅니다.</span></div><div id="my-ai-out" class="askout" hidden></div>` : "")
     + `<div class="row" style="justify-content:flex-start"><button class="btn" id="my-copy" type="button">분석 결과 복사</button><span class="toast" aria-live="polite"></span></div>`;
   return h;
 }
 async function myAI() {
   const out = $("my-ai-out"), { m, cats, ind } = MC, L = state.my.last; out.hidden = false;
-  const prompt = `너는 전통시장 점포 한 곳의 점주를 돕는 마케팅 조언가다. 아래 [시장 진단]과 [내 가게 판매 기록 요약]만 근거로, 이 점주가 할 일을 한국어로 써라.
-- 먼저 잘 팔리는 품목과 덜 팔리는 품목을 한두 문장으로 짚는다. 그다음 ① 잘 팔리는 품목을 더 파는 방법 2개 ② 덜 팔리는 품목을 살리거나 줄이는 방법 2개 ③ 잘 팔리는 품목과 닮은 신상품 아이디어 2개 ④ 이웃 점포와 함께 할 일 1개를 번호 목록으로 쓴다.
+  const prompt = `너는 전통시장 점포 한 곳의 점주를 돕는 마케팅 조언가다. 아래 [시장 진단]과 [내 가게 자료]만 근거로, 이 점주가 할 일을 한국어로 써라.
+- 먼저 판매 기록이 있으면 잘 팔리는 품목과 덜 팔리는 품목을, 없으면 후기의 칭찬·아쉬움과 자주 나온 품목을 한두 문장으로 짚는다. 그다음 ① 잘 팔리는 품목을 더 파는 방법 2개 ② 덜 팔리는 품목을 살리거나 줄이는 방법 2개 ③ 잘 팔리는 품목과 닮은 신상품 아이디어 2개 ④ 이웃 점포와 함께 할 일 1개를 번호 목록으로 쓴다.
 - 시장 성격(${effType(m) || "미정"})의 손님층에 맞춘다. 예: 먹거리·외식형은 조금씩 맛보는 손님(반 인분 컵), 관광지형은 기념·선물 소포장, 생활장보기형은 1~2인 소포장과 단골 알림, 전문상품 목적구매형은 묶음 구매.
 - 방안 하나의 월 비용은 고른 예산 구간(${BUDGETS[tierOf(state.ctx.budget) - 1]}) 안이어야 하고, 상인회·시청의 동의가 필요한 일은 쓰지 않는다.
 - 숫자는 자료에 있는 것만 쓰고, 자료에 없는 사실은 '확인 필요'라고 적는다. 효과를 보장하지 않는다. 마크다운 표와 제목 기호는 쓰지 않는다.
@@ -1424,12 +1499,12 @@ async function myAI() {
 [시장 진단]
 ${reportText(m, cats, ind, state.cat, [])}
 
-[내 가게 판매 기록 요약]
+[내 가게 자료]
 ${myText(L.res, L.rv)}`;
   let sample = null;
   try { sample = await window.claude.use("sample"); } catch (e) { sample = null; }
   if (!sample) { out.innerHTML = `<p class="sub">AI 분석은 이 페이지를 Claude 안에서 열었을 때만 쓸 수 있습니다. 위 규칙 기반 방안을 참고해 주세요.</p>`; return; }
-  out.innerHTML = `<div class="row" style="justify-content:flex-start">${badge("AI 답변")}<span class="sub">판매 기록 요약과 시장 진단으로 Claude가 쓴 답입니다. 효과를 보장하지 않습니다.</span></div><p class="atext" id="my-ai-text">분석하는 중…</p>`;
+  out.innerHTML = `<div class="row" style="justify-content:flex-start">${badge("AI 답변")}<span class="sub">내 자료 요약과 시장 진단으로 Claude가 쓴 답입니다. 효과를 보장하지 않습니다.</span></div><p class="atext" id="my-ai-text">분석하는 중…</p>`;
   try {
     const r = await sample(prompt, { modelTier: "default", cache: false, onText: ({ text }) => { if (text) $("my-ai-text").textContent = text; } });
     $("my-ai-text").textContent = r.text || "답을 받지 못했습니다.";
@@ -1455,7 +1530,8 @@ function mySampleCSV(ci) {
   return L.join("\n");
 }
 function myLoadRows(rows, name) {
-  const hi = rows.findIndex((r) => r.filter((x) => toStr(x) !== "").length >= 2);
+  let hi = rows.findIndex((r) => r.filter((x) => toStr(x) !== "").length >= 2);
+  if (hi < 0) hi = rows.findIndex((r) => r.some((x) => toStr(x) !== "")); // 한 열짜리 표(품목 이름만)도 읽는다
   const body = hi < 0 ? [] : rows.slice(hi);
   state.my.file = { name, rows: body, map: guessMap((body[0] || []).map(toStr)) };
 }
@@ -1496,16 +1572,16 @@ function myInputHTML() {
   }
   return `<p class="sub">지도 앱·배달앱 후기를 한 줄에 하나씩 붙여 넣으세요. 맛·가격·친절·기다림·청결·포장·주차 낱말을 세어 판매 기록 분석에 함께 반영합니다.</p>
     <textarea id="my-rv" rows="7" placeholder="예: 떡볶이 진짜 맛있어요&#10;주말엔 줄이 길어서 오래 기다렸어요">${esc(my.review)}</textarea>
-    <div class="row" style="justify-content:flex-start"><button class="btn" type="button" id="my-rvsample">가상 후기 넣기</button><span class="sub">후기만으로는 분석하지 않습니다. 판매 기록(직접 입력이나 파일)과 함께 씁니다.</span></div>`;
+    <div class="row" style="justify-content:flex-start"><button class="btn" type="button" id="my-rvsample">가상 후기 넣기</button><span class="sub">후기만 넣어도 분석합니다. 판매 기록이 함께 있으면 둘 다 반영합니다.</span></div>`;
 }
 function renderMy() {
   const box = $("my-card"); if (!box) return;
   const my = state.my, m = MC.m;
   box.innerHTML = `<div class="ch"><h2>📒 내 가게 자료로 분석</h2><span class="right">자료는 이 브라우저 안에서만 계산합니다</span></div>
     <p class="sub">판매 기록을 넣으면 잘 팔리는 품목과 덜 팔리는 품목을 견줘, ${esc(m.n)}(${esc(effType(m) || "성격 미정")})의 손님층과 내 업종 ${LABELS[state.cat]}에 맞는 방안을 드립니다.</p>
-    <div class="mytabs" role="group" aria-label="자료 넣는 방법">${[["manual", "✍️ 직접 입력"], ["file", "📂 파일 올리기 (CSV·엑셀)"], ["review", `💬 손님 후기${my.review.trim() ? " ✓" : ""}`]].map(([k, l]) => `<button type="button" data-mt="${k}" aria-pressed="${my.tab === k}">${l}</button>`).join("")}</div>
+    <div class="mytabs" role="group" aria-label="자료 넣는 방법">${[["manual", `✍️ 직접 입력${my.rows.some((r) => toStr(r.n) && num(r.q)) ? " ✓" : ""}`], ["file", `📂 파일 올리기 (CSV·엑셀)${my.file ? " ✓" : ""}`], ["review", `💬 손님 후기${my.review.trim() ? " ✓" : ""}`]].map(([k, l]) => `<button type="button" data-mt="${k}" aria-pressed="${my.tab === k}">${l}</button>`).join("")}</div>
     <div class="myin">${myInputHTML()}</div>
-    <div class="row" style="justify-content:flex-start;margin-top:10px">${my.tab === "manual" ? `<button class="btn" type="button" id="my-sample">가상 예시 넣기</button>` : ""}<button class="btn primary" type="button" id="my-go">분석하기 →</button></div>
+    <div class="row" style="justify-content:flex-start;margin-top:10px">${my.tab === "manual" ? `<button class="btn" type="button" id="my-sample">가상 예시 넣기</button>` : ""}<button class="btn primary" type="button" id="my-go">분석하기 →</button><span class="sub">세 가지 중 하나만 넣어도 됩니다. ✓ 표시가 있는 자료를 모두 씁니다(직접 입력과 파일이 둘 다 있으면 마지막에 연 쪽).</span></div>
     <div class="myout" id="my-out"${my.done ? "" : " hidden"}>${my.done ? myResult() : ""}</div>`;
   box.querySelectorAll("[data-mt]").forEach((b) => b.addEventListener("click", () => { my.tab = b.dataset.mt; if (my.tab !== "review") my.src = my.tab; renderMy(); }));
   const tb = box.querySelector(".mytbl");
