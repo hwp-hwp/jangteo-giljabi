@@ -160,6 +160,28 @@ button, input, select { font: inherit; color: inherit; }
 .tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink); font-size: 0.8rem; padding: 6px 10px; border-radius: 8px; box-shadow: 0 6px 18px rgb(0 0 0 / 0.25); white-space: nowrap; transform: translate(-50%, -120%); }
 .maphint { font-size: 0.76rem; margin: 4px 0 0; text-align: center; }
 
+/* ---- 가운데: 내 가게 자료 분석 ---- */
+.mycard { border: 1.5px solid var(--accent); }
+.mytabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.mytabs button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 12px; font-weight: 600; font-size: 0.82rem; cursor: pointer; color: var(--ink); }
+.mytabs button[aria-pressed="true"] { background: var(--hero); color: var(--hero-ink); border-color: var(--hero); }
+.myin { display: grid; gap: 10px; }
+.mytbl { min-width: 460px; }
+.mytbl th { font-size: 0.76rem; color: var(--muted); font-weight: 600; padding: 4px 4px; }
+.mytbl td { padding: 3px 4px; border-bottom: 0; }
+.mytbl input { width: 100%; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); font: inherit; font-size: 0.84rem; color: var(--ink); }
+.mytbl td:first-child { width: 34%; }
+.mytbl .x { border: 0; background: none; color: var(--muted); font-size: 1.1rem; cursor: pointer; padding: 2px 6px; }
+.myin textarea { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--field); font: inherit; font-size: 0.86rem; color: var(--ink); resize: vertical; }
+.myin label.sub input { padding: 5px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); font: inherit; color: var(--ink); }
+.mymap { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.mymap select { width: 100%; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); font-size: 0.82rem; color: var(--ink); }
+.myout { display: grid; gap: 10px; margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
+.myout .plans { display: grid; gap: 10px; }
+.myout .brow > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grade { display: inline-block; font-size: 0.68rem; font-weight: 700; padding: 0 6px; border-radius: 6px; background: var(--field); margin-left: 4px; }
+.grade.gA { background: var(--accent-soft); color: var(--accent); } .grade.gC { background: var(--hold-soft); }
+
 /* ---- 오른쪽: 탭 ---- */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; }
 .tabs button { border: 0; background: none; padding: 8px 12px 10px; font-weight: 600; font-size: 0.92rem; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
@@ -324,7 +346,7 @@ const GOAL = { "성장": "확장", "지체": "활력 유지", "쇠퇴(점포 감
 const TARGET = { "관광지형": "외지·해외 방문객", "생활장보기형": "주변 주민", "먹거리·외식형": "식사 방문객", "전문상품 목적구매형": "목적구매 고객" };
 const FAC_PRIORITY = ["고객휴게실","쇼핑카트","물품보관함","고객지원센터","수유센터","유아놀이방","외국인 안내센터","자동심장충격기","아케이드"];
 const FLOW = [["성장", "--grow"], ["지체", "--lag"], ["쇠퇴", "--dec"], ["판정 보류", "--hold"]];
-let D, M, byCode = new Map(), state = { view: null, code: null, cat: null, ctx: {}, e: { ci: null, sd: "", sg: "", ty: "", sp: false }, eSel: null, cmp: [], tgt: "", fsd: "", tabM: "plan", tabE: "why" };
+let D, M, byCode = new Map(), state = { view: null, code: null, cat: null, ctx: {}, e: { ci: null, sd: "", sg: "", ty: "", sp: false }, eSel: null, cmp: [], tgt: "", fsd: "", tabM: "plan", tabE: "why", my: null };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1026,6 +1048,489 @@ function webCard(m) {
   return `<section class="card"><div class="ch"><h2>🔎 웹 탐색 근거</h2><span class="right">해외 여행 안내 5종 중 ${m.web.length}종 확인 · 2종 이상이면 관광지형</span></div>${body}</section>`;
 }
 
+/* ================= 내 가게 자료 분석 (점포 자료 모드) ================= */
+// market-gap-marketing 점포 자료 모드: 점주가 넣은 판매 기록·손님 후기로 잘 팔리는 품목과 덜 팔리는 품목을 나누고,
+// 시장 성격·내 업종 판정·예산 구간에 맞춰 방안을 쓴다. 자료는 이 브라우저 안에서만 계산하고 어디에도 보내지 않는다.
+// 신상품 아이디어는 스킬 resources/업종_신상품아이디어.csv (설계자 가설). [업종 번호, 품목 키워드, 시장 성격(빈칸=모두), 신상품, 손님이 살 이유]
+const IDEAS = [[0, "과일|딸기|사과|귤|배|포도|참외|수박", "", "손질한 컵 과일·과일 꼬치", "껍질을 벗겨 바로 먹게 하면 걸으며 먹는 손님과 1~2인 가구가 산다"], [0, "과일|딸기|사과|귤|배|포도|참외", "관광지형", "지역 제철 과일 소용량 선물 상자(2~3kg)", "들고 가기 쉬운 크기의 기념 선물을 찾는다"], [0, "채소|나물|야채|버섯|양파|대파|감자", "생활장보기형", "찌개용·볶음용 손질 채소 소분 팩", "퇴근길 1~2인 가구가 손질 없이 바로 요리한다"], [0, "", "", "제철 과일 생과일주스·착즙 컵", "들고 다니며 마실 수 있어 시장 구경 손님이 산다"], [0, "", "", "샐러드 채소 믹스 1인 컵", "손질이 귀찮은 1인 가구가 산다"], [1, "생선|고등어|갈치|조기|삼치|연어|광어", "", "손질·순살 생선 1인분 진공 포장", "가시 손질이 번거로운 1~2인 가구가 산다"], [1, "건어물|멸치|오징어|쥐포|김|황태|새우", "관광지형", "소포장 건어물 안주 3종 선물 세트", "가볍고 오래가서 기념품으로 들고 간다"], [1, "오징어|쥐포|문어|가리비|새우", "먹거리·외식형", "즉석 버터구이 컵", "시장을 걸으며 먹을 거리를 찾는 손님이 산다"], [1, "조개|굴|바지락|새우|꽃게|해물", "", "손질 해물 탕거리 2인 세트", "찌개 재료를 한 번에 사려는 손님이 산다"], [1, "", "", "생선구이 밀키트(손질+양념)", "집에서 굽기만 하면 되어 장보기 손님이 산다"], [2, "돼지|삼겹|목살|항정|갈비", "", "양념 구이용 1인분 소포장", "혼밥·캠핑용으로 적은 양을 찾는 손님이 산다"], [2, "한우|소|등심|안심|채끝", "관광지형", "한우 선물 소포장 세트(아이스팩 포장)", "지역 한우를 기념으로 사 가려는 손님이 산다"], [2, "닭|오리", "먹거리·외식형", "즉석 꼬치구이", "걸으며 먹을 거리를 찾는 식사 방문객이 산다"], [2, "", "생활장보기형", "국거리·불고기 양념 밀키트", "저녁 반찬을 빨리 해결하려는 주민이 산다"], [2, "", "", "부위별 맛보기 모둠 소포장", "여러 부위를 조금씩 맛보려는 손님이 산다"], [3, "떡|인절미|찹쌀|모찌|경단|꿀떡|송편|백설기", "", "과일 모찌(딸기·샤인머스캣 등 제철 과일)", "사진 찍기 좋은 떡 디저트로 젊은 손님이 찾는다"], [3, "떡|인절미|꿀떡|송편|약밥", "관광지형", "한입 떡 모둠 선물 상자", "여러 가지를 조금씩 담은 기념 선물로 산다"], [3, "떡|인절미|가래떡", "", "떡꼬치·구운 가래떡 컵", "걸으며 먹을 간식으로 산다"], [3, "반찬|나물|무침|볶음|조림|장아찌", "생활장보기형", "1인 가구 반찬 3종 세트(주 1회 정기 주문)", "매일 반찬을 고르기 번거로운 1~2인 가구가 산다"], [3, "김치|깍두기|겉절이", "관광지형", "소용량 김치 기념 포장(택배 가능)", "맛본 김치를 집에 가져가려는 방문객이 산다"], [3, "전|부침|동그랑땡|육전", "먹거리·외식형", "모둠전 맛보기 컵", "여러 전을 조금씩 맛보려는 손님이 산다"], [3, "", "", "반찬 맛보기 소용량 컵(3~4종)", "처음 오는 손님이 부담 없이 맛본다"], [4, "국밥|탕|찌개|해장국|곰탕", "", "데우기만 하는 포장 국밥 밀키트", "가게 맛을 집에서도 먹으려는 손님이 산다"], [4, "", "관광지형", "대표 메뉴 반 그릇 맛보기", "여러 집을 돌며 맛보려는 방문객이 고른다"], [4, "", "먹거리·외식형", "반 인분 2가지 맛보기 세트", "한 번에 여러 메뉴를 맛보려는 식사 방문객이 고른다"], [4, "", "", "1인 정식(반찬 포함) 포장 도시락", "혼밥 손님과 직장인이 산다"], [5, "떡볶이|순대|튀김|어묵|오뎅", "먹거리·외식형", "0.5인분 컵 메뉴(들고 다니기 쉬운 컵)", "시장을 돌며 조금씩 다양하게 맛보려는 손님이 산다"], [5, "떡볶이", "", "새 소스 맛 1종(로제·짜장·크림 등)", "익숙한 메뉴에 새 맛을 더해 다시 오게 한다"], [5, "김밥|주먹밥", "", "꼬마김밥·한입 김밥 컵", "걸으며 먹기 쉬워 간식 손님이 산다"], [5, "호떡|핫도그|붕어빵|계란빵", "관광지형", "이색 토핑 간식(씨앗·치즈·제철 과일)", "사진 찍어 올릴 만한 간식을 찾는 방문객이 산다"], [5, "", "", "떡볶이·튀김·순대 맛보기 모둠 컵", "세 가지를 조금씩 맛보려는 손님이 고른다"], [6, "치킨|닭강정|통닭", "", "컵 닭강정", "걸으며 먹을 거리를 찾는 손님이 산다"], [6, "치킨|통닭", "생활장보기형", "반 마리·순살 1인 메뉴", "1~2인 가구가 남기지 않을 양을 찾는다"], [6, "", "", "사이드 메뉴 맛보기 세트", "한 번에 하나 더 사게 한다"], [7, "빵|베이커리|케이크|쿠키|휘낭시에", "관광지형", "시장 이름을 붙인 지역 재료 기념 빵", "여기서만 살 수 있는 기념품을 찾는 방문객이 산다"], [7, "커피|라떼|음료|차|에이드", "", "시장 재료(쑥·인절미·식혜 등)를 넣은 음료", "전통시장에서만 마실 수 있는 메뉴로 사진을 찍는다"], [7, "빵|베이커리", "생활장보기형", "마감 전 빵 묶음 할인", "저녁 장 보는 주민이 다음 날 아침거리로 산다"], [7, "", "", "시장 간식과 음료 세트", "시장에서 산 간식과 함께 쉬어 가려는 손님이 산다"], [8, "막걸리|전|파전|안주", "먹거리·외식형", "시장 막걸리 3종 맛보기 잔", "여러 가지를 조금씩 맛보려는 손님이 고른다"], [8, "", "", "1인 소짜 안주 메뉴", "혼자 오거나 2차로 온 손님이 가볍게 시킨다"], [9, "양말|모자|가방|파우치|스카프", "관광지형", "한글·전통무늬 소품(양말·파우치)", "가볍고 한국다운 기념품을 찾는 해외 방문객이 산다"], [9, "", "전문상품 목적구매형", "이니셜 새김·간단 수선 서비스", "일부러 고르러 온 손님이 내 것으로 만들고 싶어 한다"], [9, "", "", "계절 기본템 2+1 묶음", "계절이 바뀔 때 여러 개를 한 번에 사는 손님이 산다"], [10, "그릇|주방|냄비|수저|컵", "관광지형", "전통 문양 그릇·수저 선물 세트", "들고 가기 쉬운 한국 기념품으로 산다"], [10, "", "", "자취·이사 생활용품 묶음", "필요한 것을 한 번에 사려는 1인 가구가 산다"], [11, "", "관광지형", "한방·전통 재료 소용량 화장품 체험 세트", "여러 개를 조금씩 써 보려는 해외 방문객이 산다"], [11, "", "", "계절 맞춤 소용량 묶음", "계절이 바뀔 때 필요한 것을 묶어 사는 손님이 산다"], [12, "안경|렌즈|선글라스", "", "안경 세척·코받침 교체 무료 + 렌즈 교체 알림", "다시 올 이유를 만들어 단골이 된다"], [12, "", "", "계절 생활 건강용품 묶음(마스크·손소독제 등)", "계절이 바뀔 때 필요한 것을 한 번에 사는 손님이 산다"], [13, "", "생활장보기형", "1인 가구 저녁 장보기 소포장 묶음", "적은 양을 한 번에 사려는 주민이 산다"], [13, "", "관광지형", "지역 특산 간식 코너", "기념으로 들고 갈 간식을 찾는 방문객이 산다"], [13, "", "", "시장 이웃 점포 상품(반찬·과일) 소량 진열", "한 곳에서 장을 끝내려는 손님이 산다"]];
+const JO = { "을": ["을", "를"], "이": ["이", "가"], "과": ["과", "와"], "은": ["은", "는"], "으로": ["으로", "로"] };
+// 받침에 맞는 조사만 돌려준다. 끝의 괄호(예: 딸기(500g))는 빼고 본다.
+const jo = (w, p) => { const s = String(w).replace(/\s*\([^()]*\)\s*$/, "").trim(), c = s.charCodeAt(s.length - 1), hangul = c >= 0xac00 && c <= 0xd7a3, fin = hangul ? (c - 0xac00) % 28 : 0; if (p === "으로") return hangul && fin && fin !== 8 ? "으로" : "로"; return hangul && fin ? JO[p][0] : JO[p][1]; };
+const DOW = ["일", "월", "화", "수", "목", "금", "토"];
+// 업종별 가상 예시(품목, 가격, 4주 판매량, 원가). 실제 자료가 아니다.
+const MY_SAMPLE = [
+  [["딸기(500g)", 12000, 140, 8000], ["사과(3개)", 10000, 95, 6500], ["대파", 3000, 210, 1800], ["감자(1kg)", 4000, 60, 2600], ["양파(1.5kg)", 4500, 35, 2900], ["버섯 모둠", 5000, 22, 3500]],
+  [["손질 고등어", 6000, 160, 3800], ["갈치", 15000, 45, 10500], ["바지락", 8000, 70, 5200], ["멸치(300g)", 12000, 30, 7500], ["오징어", 7000, 25, 4900]],
+  [["삼겹살(600g)", 16000, 180, 11500], ["목살(600g)", 15000, 120, 10500], ["한우 국거리", 22000, 40, 17000], ["닭볶음탕용 닭", 9000, 30, 6300], ["양념 불고기", 13000, 55, 8500]],
+  [["인절미", 5000, 240, 2200], ["꿀떡", 4000, 180, 1700], ["송편", 6000, 60, 2800], ["약밥", 6000, 25, 3300], ["백설기", 3000, 20, 1300], ["시루떡", 5000, 15, 2400]],
+  [["순대국밥", 9000, 620, 3600], ["수육(소)", 18000, 140, 8500], ["비빔밥", 9000, 160, 3500], ["김치찌개", 9000, 70, 3800], ["파전", 13000, 40, 4500]],
+  [["떡볶이", 5000, 820, 1500], ["순대", 5000, 430, 2200], ["모둠튀김", 6000, 380, 2400], ["어묵", 1000, 600, 400], ["김밥", 4000, 150, 1800], ["쿨피스", 1500, 60, 700]],
+  [["후라이드 치킨", 18000, 260, 9000], ["양념치킨", 19000, 210, 9500], ["닭강정(중)", 15000, 90, 7000], ["순살치킨", 20000, 40, 10500], ["감자튀김", 4000, 25, 1500]],
+  [["아메리카노", 3500, 900, 900], ["쑥라떼", 5000, 300, 1500], ["소금빵", 3000, 420, 1100], ["휘낭시에", 2500, 90, 1000], ["수제 케이크", 6500, 35, 3200]],
+  [["막걸리", 5000, 520, 2000], ["모둠전", 16000, 210, 6500], ["두부김치", 13000, 120, 4800], ["골뱅이무침", 18000, 40, 8000], ["소주", 5000, 300, 1600]],
+  [["양말(3켤레)", 5000, 220, 2500], ["일바지", 12000, 60, 6000], ["모자", 15000, 30, 8000], ["장바구니 가방", 8000, 45, 3500], ["스카프", 15000, 12, 7000]],
+  [["수세미", 2000, 160, 700], ["고무장갑", 2000, 140, 800], ["밀폐용기 세트", 12000, 45, 6500], ["스테인리스 냄비", 25000, 20, 15000], ["도마", 15000, 10, 8000]],
+  [["커트", 10000, 160, 2000], ["염색약", 9000, 110, 5000], ["마스크팩(10매)", 10000, 50, 4500], ["핸드크림", 6000, 25, 2800], ["헤어 앰플", 15000, 8, 7000]],
+  [["안경 맞춤", 120000, 22, 50000], ["콘택트렌즈", 30000, 40, 18000], ["돋보기", 20000, 15, 8000], ["안경 세척액", 5000, 30, 2000], ["선글라스", 50000, 6, 25000]],
+  [["라면(5입)", 4500, 260, 3600], ["과자", 1500, 200, 1000], ["생수(2L 6입)", 6000, 180, 4500], ["두부", 2000, 150, 1300], ["계란(30구)", 8500, 120, 7000]],
+];
+const MY_REVIEW_SAMPLE = ["{0} 진짜 맛있어요 양도 푸짐하고", "사장님이 친절하시고 덤도 주셨어요", "{1}은 좀 비싼 느낌", "주말엔 줄이 길어서 오래 기다렸어요", "포장해서 들고 다니기 편했어요", "주차할 데가 없어서 헤맸어요", "{0} 가성비 최고", "{2}는 생각보다 평범했어요"];
+const won = (v) => v == null || !isFinite(v) ? "–" : (Math.round(v / 100) * 100).toLocaleString("ko-KR") + "원";
+const num = (v) => { if (v == null || v === "") return null; if (typeof v === "number") return isFinite(v) ? v : null; const s = String(v).replace(/[,\s원개₩]/g, ""); if (!/^-?\d+(\.\d+)?$/.test(s)) return null; return +s; };
+const toStr = (v) => (v == null ? "" : String(v)).trim();
+
+/* ---- 파일 읽기: CSV(UTF-8·EUC-KR), 엑셀(.xlsx) ---- */
+function decodeText(buf) {
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(buf).replace(/^﻿/, ""); }
+  catch (e) { try { return new TextDecoder("euc-kr").decode(buf); } catch (e2) { return new TextDecoder().decode(buf); } }
+}
+function parseCSV(text) {
+  const first = text.split(/\r?\n/, 1)[0] || "", sep = first.includes("\t") && !first.includes(",") ? "\t" : ",";
+  const rows = []; let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; continue; }
+    if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cur); rows.push(row); row = []; cur = ""; }
+    else cur += ch;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter((r) => r.some((x) => toStr(x) !== ""));
+}
+// .xlsx는 zip 파일이다. 라이브러리 없이 중앙 디렉터리를 읽고 DecompressionStream으로 푼다.
+async function unzip(buf, want) {
+  const u8 = new Uint8Array(buf), dv = new DataView(buf), out = {};
+  let e = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error("zip");
+  const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+  for (let k = 0; k < n; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl));
+    p += 46 + nl + xl + cl;
+    if (!want(name)) continue;
+    const ds = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true), data = u8.subarray(ds, ds + csize);
+    let raw = null;
+    if (method === 0) raw = data;
+    else if (method === 8) raw = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    if (raw) out[name] = new TextDecoder().decode(raw);
+  }
+  return out;
+}
+async function readXlsx(buf) {
+  const f = await unzip(buf, (n) => /^xl\/(sharedStrings\.xml|workbook\.xml|_rels\/workbook\.xml\.rels|worksheets\/sheet\d+\.xml)$/.test(n));
+  const xml = (s) => new DOMParser().parseFromString(s, "application/xml");
+  const ss = f["xl/sharedStrings.xml"] ? [...xml(f["xl/sharedStrings.xml"]).getElementsByTagName("si")].map((si) => [...si.getElementsByTagName("t")].map((t) => t.textContent).join("")) : [];
+  let path = null;
+  if (f["xl/workbook.xml"] && f["xl/_rels/workbook.xml.rels"]) {
+    const sh = xml(f["xl/workbook.xml"]).getElementsByTagName("sheet")[0], rid = sh && (sh.getAttribute("r:id") || sh.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id"));
+    const rel = [...xml(f["xl/_rels/workbook.xml.rels"]).getElementsByTagName("Relationship")].find((r) => r.getAttribute("Id") === rid);
+    if (rel) { const t = rel.getAttribute("Target").replace(/^\/?(xl\/)?/, ""); path = "xl/" + t; }
+  }
+  if (!path || !f[path]) path = Object.keys(f).filter((k) => /worksheets\/sheet\d+\.xml$/.test(k)).sort((a, b) => parseInt(a.match(/(\d+)\.xml/)[1]) - parseInt(b.match(/(\d+)\.xml/)[1]))[0];
+  if (!path) throw new Error("sheet");
+  const colIdx = (ref) => { const L = (ref.match(/^[A-Z]+/) || ["A"])[0]; let c = 0; for (const ch of L) c = c * 26 + (ch.charCodeAt(0) - 64); return c - 1; };
+  const rows = [];
+  for (const r of xml(f[path]).getElementsByTagName("row")) {
+    const row = [];
+    for (const c of r.getElementsByTagName("c")) {
+      const t = c.getAttribute("t"), v = c.getElementsByTagName("v")[0], ref = c.getAttribute("r");
+      let val = "";
+      if (t === "s") val = v ? ss[+v.textContent] ?? "" : "";
+      else if (t === "inlineStr") val = [...c.getElementsByTagName("t")].map((x) => x.textContent).join("");
+      else if (t === "str" || t === "b" || t === "e") val = v ? v.textContent : "";
+      else val = v ? (isFinite(+v.textContent) ? +v.textContent : v.textContent) : "";
+      row[ref ? colIdx(ref) : row.length] = val;
+    }
+    rows.push(Array.from(row, (x) => x ?? ""));
+  }
+  return rows.filter((r) => r.some((x) => toStr(x) !== ""));
+}
+// 날짜·시간: 엑셀 일련번호, 2026-11-03 14:22, 2026.11.03 오후 2:22 등
+function parseDT(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "number" || /^\d{5}(\.\d+)?$/.test(String(v).trim())) {
+    const x = +v; if (x < 20000 || x > 80000) return null;
+    const d = new Date(Math.round((x - 25569) * 864e5)), frac = x % 1;
+    return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), dow: d.getUTCDay(), h: frac ? d.getUTCHours() : null };
+  }
+  const s = String(v), m = s.match(/(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/);
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], dd = +m[3], dt = new Date(y, mo - 1, dd);
+  if (isNaN(dt)) return null;
+  const t = s.slice(m.index + m[0].length).match(/(오전|오후|AM|PM)?\s*(\d{1,2})\s*[:시]\s*(\d{2})?/i);
+  let h = null;
+  if (t) { h = +t[2]; if (/오후|PM/i.test(t[1] || "") && h < 12) h += 12; if (/오전|AM/i.test(t[1] || "") && h === 12) h = 0; if (h > 23) h = null; }
+  return { y, mo, d: dd, dow: dt.getDay(), h };
+}
+// 열 역할 자동 찾기 (순서가 중요: 날짜·번호·원가·단가를 먼저 잡고, 남은 열에서 수량·금액·품목을 찾는다)
+const MY_ROLES = [["item", "품목", true], ["qty", "수량"], ["amt", "판매 금액(합계)"], ["price", "단가"], ["date", "날짜·시간"], ["rcpt", "영수증·주문 번호"], ["cost", "원가(1개당)"]];
+const ROLE_RX = { date: /일시|날짜|일자|거래일|판매일|date|시각|time/i, rcpt: /영수증|주문\s*번호|거래\s*번호|주문\s*id|receipt|order/i, cost: /원가|매입|cost/i, price: /단가|가격|판매가|price/i, qty: /수량|판매량|개수|판매\s*수|qty|quantity/i, amt: /금액|매출|합계|판매액|결제액|total|amount|sales/i, item: /품목|상품|메뉴|품명|제품|item|product|menu/i };
+function guessMap(head) {
+  const used = new Set(), map = {};
+  for (const r of ["date", "rcpt", "cost", "price", "qty", "amt", "item"]) {
+    const i = head.findIndex((h, k) => !used.has(k) && ROLE_RX[r].test(toStr(h)));
+    map[r] = i; if (i >= 0) used.add(i);
+  }
+  return map;
+}
+
+/* ---- 자료 → 거래 목록 → 품목 집계 ---- */
+const mySrc = () => state.my.tab === "review" ? (state.my.src || "manual") : state.my.tab;
+function myTx() {
+  const my = state.my, tx = [];
+  if (mySrc() === "file") {
+    const f = my.file; if (!f) return { tx, err: "파일을 먼저 올려 주세요." };
+    const mp = f.map, body = f.rows.slice(1);
+    if (mp.item < 0) return { tx, err: "'품목' 열을 골라 주세요." };
+    if (mp.qty < 0 && mp.amt < 0) return { tx, err: "'수량'이나 '판매 금액' 열 가운데 하나는 골라 주세요." };
+    for (const r of body) {
+      const n = toStr(r[mp.item]); if (!n || /^(합계|소계|총계|total)$/i.test(n)) continue;
+      let q = mp.qty >= 0 ? num(r[mp.qty]) : null; const p = mp.price >= 0 ? num(r[mp.price]) : null; let a = mp.amt >= 0 ? num(r[mp.amt]) : null;
+      if (q == null) q = a != null && p ? Math.round(a / p) || 1 : 1;
+      if (a == null && p != null) a = p * q;
+      tx.push({ n, q, a, c: mp.cost >= 0 ? num(r[mp.cost]) : null, dt: mp.date >= 0 ? parseDT(r[mp.date]) : null, r: mp.rcpt >= 0 ? toStr(r[mp.rcpt]) : "" });
+    }
+  } else {
+    for (const r of my.rows) {
+      const n = toStr(r.n), q = num(r.q), p = num(r.p); if (!n || !q) continue;
+      tx.push({ n, q, a: p != null ? p * q : null, c: num(r.c), dt: null, r: "" });
+    }
+  }
+  return { tx, err: tx.length ? "" : "분석할 품목이 없습니다. 품목 이름과 판매량을 넣어 주세요." };
+}
+function myAgg(tx) {
+  const by = new Map();
+  for (const t of tx) {
+    const o = by.get(t.n) || { n: t.n, q: 0, rev: 0, revOk: true, cs: 0, cq: 0 };
+    o.q += t.q; if (t.a == null) o.revOk = false; else o.rev += t.a;
+    if (t.c != null) { o.cs += t.c * t.q; o.cq += t.q; }
+    by.set(t.n, o);
+  }
+  let items = [...by.values()].map((o) => ({ n: o.n, q: o.q, rev: o.revOk ? o.rev : null, uc: o.cq ? o.cs / o.cq : null }));
+  const hasRev = items.every((i) => i.rev != null), key = hasRev ? "rev" : "q";
+  items.forEach((i) => { i.p = i.rev != null && i.q ? i.rev / i.q : null; i.mr = i.p && i.uc != null ? (i.p - i.uc) / i.p : null; });
+  items.sort((a, b) => b[key] - a[key]);
+  const total = items.reduce((s, i) => s + i[key], 0) || 1; let cum = 0;
+  items.forEach((i, k) => { i.sh = i[key] / total; i.rk = k + 1; i.g = cum < 0.7 ? "A" : cum < 0.9 ? "B" : "C"; cum += i.sh; });
+  const hasCost = items.filter((i) => i.mr != null).length >= Math.max(2, Math.ceil(items.length / 2));
+  // 날짜·시간·영수증
+  const dts = tx.filter((t) => t.dt), res = { items, key, hasRev, hasCost, total, nTx: tx.length };
+  if (dts.length >= tx.length * 0.5) {
+    const val = (t) => key === "rev" ? t.a : t.q, dayKey = (d) => d.y * 10000 + d.mo * 100 + d.d;
+    const days = new Set(dts.map((t) => dayKey(t.dt))), dayList = [...days].sort((a, b) => a - b);
+    const toDate = (k) => new Date(Math.floor(k / 10000), Math.floor(k / 100) % 100 - 1, k % 100);
+    res.days = Math.round((toDate(dayList[dayList.length - 1]) - toDate(dayList[0])) / 864e5) + 1;
+    res.dow = Array(7).fill(0); const dowDays = Array(7).fill(0);
+    for (const k of dayList) dowDays[toDate(k).getDay()]++;
+    for (const t of dts) res.dow[t.dt.dow] += val(t);
+    res.dowAvg = res.dow.map((v, k) => dowDays[k] ? v / dowDays[k] : null);
+    const hs = dts.filter((t) => t.dt.h != null);
+    if (hs.length >= dts.length * 0.5) { res.hour = Array(24).fill(0); for (const t of hs) res.hour[t.dt.h] += val(t); }
+    const mon = {}; for (const t of dts) { const k = `${t.dt.y}-${String(t.dt.mo).padStart(2, "0")}`; mon[k] = (mon[k] || 0) + val(t); }
+    if (Object.keys(mon).length >= 2) res.month = Object.entries(mon).sort((a, b) => a[0].localeCompare(b[0]));
+  } else res.days = mySrc() === "file" ? null : num(state.my.days);
+  const rc = tx.filter((t) => t.r);
+  if (rc.length >= tx.length * 0.5) {
+    const g = new Map(); for (const t of rc) { const o = g.get(t.r) || { a: 0, okA: true, set: new Set() }; if (t.a == null) o.okA = false; else o.a += t.a; o.set.add(t.n); g.set(t.r, o); }
+    const tk = [...g.values()]; res.nRcpt = tk.length;
+    res.ticket = tk.every((o) => o.okA) ? tk.reduce((s, o) => s + o.a, 0) / tk.length : null;
+    res.perRcpt = tk.reduce((s, o) => s + o.set.size, 0) / tk.length;
+    const pc = new Map(); for (const o of tk) { const a = [...o.set].sort(); for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) { const k = a[i] + "\u0001" + a[j]; pc.set(k, (pc.get(k) || 0) + 1); } }
+    res.pairs = [...pc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => [...k.split("\u0001"), v]);
+  }
+  res.warn = [];
+  if (items.length < 3) res.warn.push("품목이 3개보다 적어 잘 팔리는 품목과 덜 팔리는 품목을 견주기 어렵습니다.");
+  if (res.days != null && res.days < 14) res.warn.push(`기간이 ${res.days}일뿐이라 날씨·행사 같은 우연한 변화가 크게 섞일 수 있습니다. 2주 이상 자료를 권합니다.`);
+  if (!hasRev) res.warn.push("가격이나 금액이 없는 품목이 있어 판매량 기준으로 순위를 매겼습니다.");
+  return res;
+}
+// 손님 후기: 한 줄씩 보고 주제별로 칭찬·아쉬움을 센다 (단순 규칙)
+const RV_TOPIC = [
+  ["맛·신선도", /맛있|맛나|존맛|맛집|고소|쫄깃|바삭|신선|싱싱|부드럽/, /맛없|싱거|너무 짜|짜요|짜다|짰|느끼|비린|딱딱|눅눅|질겨|평범/],
+  ["양·가격", /푸짐|양(이|도)? ?많|저렴|가성비|싸고|싸요|착한 ?가격/, /비싸|비싼|양(이)? ?적|부담/],
+  ["친절·인심", /친절|다정|정겨|인심|덤/, /불친절|퉁명|무뚝뚝|불쾌/],
+  ["기다림", /빨리 나|금방|회전 ?빠/, /오래 기다|줄이 길|웨이팅|대기|늦게 나/],
+  ["위생·청결", /깨끗|청결|위생적/, /더럽|지저분|비위생|머리카락|벌레/],
+  ["포장·들고 다니기", /포장.{0,6}(좋|편|깔끔)|들고 다니기 (좋|편)|간편/, /포장.{0,6}(불편|새|흘)|들고 다니기 (불편|힘)/],
+  ["주차·찾아오기", /찾기 쉽|가깝|주차.{0,4}(편|쉽)/, /주차|찾기 (힘|어렵)|헤맸|헤매/],
+];
+function myReviews(text, items) {
+  const L = toStr(text).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!L.length) return null;
+  const t = RV_TOPIC.map(([k]) => ({ k, pos: 0, neg: 0 }));
+  for (const s of L) RV_TOPIC.forEach(([, p, n], i) => { if (n.test(s)) t[i].neg++; else if (p.test(s)) t[i].pos++; });
+  const ment = (items || []).map((i) => ({ n: i.n, c: L.filter((s) => s.includes(i.n.replace(/\(.*\)/, "").trim())).length })).filter((x) => x.c).sort((a, b) => b.c - a.c);
+  return { n: L.length, t, ment };
+}
+
+/* ---- 방안 만들기: 내 판매 기록 × 시장 성격 × 업종 판정 × 예산 구간 ---- */
+function myPlans(res, rv, m, cats, ci, ctx) {
+  const ty = effType(m), gi = groupOf(ci), tier = tierOf(ctx.budget), c = cats[ci];
+  const food = gi === 1 || ci === 3 || (ci <= 2 && ty === "먹거리·외식형");
+  const items = res.items, best = items[0], P = [];
+  const per = res.days ? `${res.days}일` : "입력한 기간";
+  const shTxt = (i) => `${res.key === "rev" ? "매출" : "판매량"}의 ${pct(i.sh, 0)} (${i.rk}위/${items.length}개)`;
+  const ev = "가설(내 판매 기록으로 고른 방안 · 효과는 다음 기록으로 확인)";
+  const cost = (n, lo, hi, note) => `${n} · ${hi === 0 ? "비용 없음" : `월 ${lo}~${hi}만 원`}(${note || "설계자 추정"})`;
+  const weak = items.length >= 3 ? items.filter((i) => i.g === "C" && i !== best).slice(-2).reverse() : [];
+  if (items.length >= 3 && !weak.length) weak.push(items[items.length - 1]);
+  const medP = median(items.map((i) => i.p)), medMr = median(items.map((i) => i.mr));
+  const mkt = c && c.rel != null ? `내 업종 ${c.name}${jo(c.name, "은")} 이 시장에서 보통 시장의 ${c.rel.toFixed(2)}배(${c.verdict})` : "";
+  // 1) 잘 팔리는 품목을 홍보 맨 앞에
+  if (best) {
+    const sv = PAID_FIT.short.includes(ci), lv = sv && tier > 1 ? CH.short.lv[tier] : null;
+    P.push({ tool: "x", t: sv ? `잘 팔리는 '${best.n}'${jo(best.n, "을")} 릴스·쇼츠 첫 장면에` : `잘 팔리는 '${best.n}'${jo(best.n, "을")} 지도 앱 대표 사진으로`,
+      why: `${best.n}${jo(best.n, "이")} ${per} ${shTxt(best)}로 1위. 이미 손님이 고른 품목이라 처음 보는 손님도 고르기 쉽다(가설).${c && c.verdict === "과밀" ? ` ${mkt}라 이웃 점포와 구별되는 대표 품목이 더 중요하다.` : mkt ? ` ${mkt}.` : ""}`,
+      who: "SNS·지도 앱으로 가게를 처음 보는 손님",
+      todo: !sv ? `네이버 스마트플레이스·당근 비즈프로필의 첫 사진을 ${best.n}${jo(best.n, "으로")} 바꾸고 가격을 함께 적는다.\n가게 소개 첫 줄에 '${best.n} 잘하는 집'을 쓴다.`
+        : tier === 1 ? `휴대폰으로 ${best.n}${jo(best.n, "이")} 만들어지거나 담기는 장면을 세로 15초로 찍어 주 2편 올린다.\n영상 첫 2초에 ${best.n}${jo(best.n, "과")} 가격을 보여 주고, 마지막에 ${m.n} 안 위치를 넣는다.`
+        : `${lv.n}${jo(lv.n, "으로")} 영상을 받되, 모든 영상의 첫 장면을 ${best.n}${jo(best.n, "으로")} 한다.\n${weak[0] ? `한 달에 1~2편은 ${best.n} 옆에 ${weak[0].n}${jo(weak[0].n, "을")} 함께 보여 준다.` : ""}\n영상별 조회 수와 ${best.n} 판매 수를 같이 적는다.`,
+      steps: ["1단계: 보여 줄 장면 정하기(만드는 손, 담는 순간, 가격표)", `2단계: 올리고 2주 동안 ${best.n} 판매 수와 '보고 왔다'는 손님 수 세기`],
+      kpi: `영상·사진 조회 수, ${best.n} 판매 수`, ev,
+      scale: !sv ? cost("스마트플레이스·당근 비즈프로필 사진 교체", 0, 0) : tier === 1 ? cost("휴대폰으로 직접 찍는 숏폼", 0, 0) : cost(lv.n, lv.lo, lv.hi, "웹 공개 단가 기준 대략치") });
+  }
+  // 2) 잘 팔리는 품목 × 시장 성격
+  if (best) {
+    const pk = tier > 1 && BASE_UP.pack && BASE_UP.pack[tier] ? BASE_UP.pack[tier] : null;
+    const up = pk ? `\n포장은 외주로 ${best.n} 전용 컵·상자를 만든다.` : "";
+    const sc = pk ? cost(pk.n, pk.lo, pk.hi) : cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi);
+    const T = {
+      "먹거리·외식형": food
+        ? { t: `'${best.n}' 반 인분 컵 메뉴 만들기`, why: `시장 성격 '먹거리·외식형': 여러 가게를 돌며 조금씩 맛보려는 손님이 많다(가설). ${best.n}${jo(best.n, "은")} 이미 1위라 작은 양으로도 찾는다.`, todo: `${best.n}${jo(best.n, "을")} 반 인분${best.p ? `(약 ${won(best.p * 0.55)})` : ""}으로 들고 다니기 쉬운 컵에 담아 판다.\n컵에 가게 이름과 ${m.n} 안 위치 스티커를 붙인다.${weak[0] ? `\n${weak[0].n}${jo(weak[0].n, "을")} 조금 곁들인 맛보기 컵도 하나 만든다.` : ""}${up}`, kpi: "반 인분 컵 판매 수, 컵 사고 다른 메뉴도 산 손님 수" }
+        : { t: `식사 손님이 들고 가기 쉬운 '${best.n}' 소포장`, why: `시장 성격 '먹거리·외식형': 식사하러 왔다가 둘러보는 손님이 많다(가설).`, todo: `${best.n}${jo(best.n, "을")} 한 손에 들 수 있는 작은 포장으로 만들어 입구 쪽에 둔다.${up}`, kpi: "소포장 판매 수" },
+      "관광지형": { t: `'${best.n}' 기념·선물 소포장과 택배`, why: `시장 성격 '관광지형': 외지 방문객이 들고 가기 쉬운 기념품을 찾는다(가설).`, todo: `${best.n}${jo(best.n, "을")} 선물하기 좋은 작은 상자에 담아 판다.\n무겁거나 상하기 쉬우면 택배 발송을 안내한다.${up}`, kpi: "선물 포장 판매 수, 택배 발송 건수" },
+      "생활장보기형": { t: `'${best.n}' 1~2인 소포장과 단골 알림`, why: `시장 성격 '생활장보기형': 매일 장 보는 주민, 특히 1~2인 가구가 많다(가설).`, todo: `${best.n}${jo(best.n, "을")} 1~2인이 한 번에 먹을 양으로 나눠 판다.\n카카오톡 채널로 '오늘 ${best.n} 들어왔어요' 소식을 보낸다.${up}`, kpi: "소포장 판매 수, 채널 소식 보고 온 손님 수" },
+      "전문상품 목적구매형": { t: `'${best.n}' 묶음 구매 할인`, why: `시장 성격 '전문상품 목적구매형': 일부러 고르러 온 손님이 한 번에 여러 개를 산다(가설).`, todo: `${best.n}${jo(best.n, "을")} 2개 이상 사면 조금 깎아 주는 묶음 가격을 가격표 맨 위에 쓴다.\n멀리서 온 손님에게 택배를 안내한다.${up}`, kpi: "묶음 판매 수, 한 번에 2개 이상 산 손님 수" },
+    }[ty] || { t: `'${best.n}' 소포장 만들기`, why: "시장 성격이 정해지지 않아 기본 방안을 골랐다(가설).", todo: `${best.n}${jo(best.n, "을")} 작은 양으로 나눠 처음 오는 손님이 부담 없이 사게 한다.${up}`, kpi: "소포장 판매 수" };
+    P.push({ tool: "x", ...T, who: ty ? TARGET[ty] : "처음 오는 손님", steps: ["1단계: 양·가격·용기 정하고 포장재 준비", "2단계: 판매 시작, 하루 판매 수 기록"], ev, scale: sc });
+  }
+  // 3) 덜 팔리는 품목 살리기 (원인 짐작 → 처방)
+  for (const w of weak) {
+    const why0 = `'${w.n}' ${shTxt(w)}${w.mr != null ? `, 남는 몫(마진) ${pct(w.mr, 0)}` : ""}${w.p != null && medP ? `, 가격 ${won(w.p)}(내 품목 가운데값 ${won(medP)})` : ""}.`;
+    if (res.hasCost && w.mr != null && w.mr < 0.2) P.push({ tool: "x", t: `'${w.n}' 줄이고 그 자리에 '${best.n}'`, why: why0 + " 팔려도 남는 게 적어 자리만 차지할 수 있다.", who: "이미 오는 손님",
+      todo: `2주 동안 ${w.n} 진열·준비량을 절반으로 줄이고, 그 자리에 ${best.n}${jo(best.n, "을")} 둔다.\n2주 뒤 전체 매출과 남는 몫을 비교해 계속 팔지 정한다.`, steps: ["1단계: 진열 바꾸고 날마다 매출 적기", "2단계: 2주 전후 매출·남는 몫 비교"], kpi: "전체 매출, 남는 몫", ev, scale: cost("진열 바꾸기", 0, 0) });
+    else if (res.hasCost && w.mr != null && medMr != null && w.mr >= Math.max(0.45, medMr)) P.push({ tool: "x", t: `남는 몫이 큰 '${w.n}' 더 보이게 하기`, why: why0 + " 덜 팔리지만 하나 팔 때 남는 몫이 커서 판매 수만 늘면 좋은 품목이다.", who: `${best.n}${jo(best.n, "을")} 사러 온 손님`,
+      todo: `${w.n}${jo(w.n, "을")} ${best.n} 바로 옆 앞줄에 둔다.\n${food ? "손님이 많은 시간에 작은 맛보기를 내놓는다." : "손님이 직접 보고 만져 볼 수 있게 견본을 꺼내 둔다."}\n${best.n} 산 손님에게 한마디 권한다.`, steps: ["1단계: 진열·맛보기 준비", "2단계: 2주 동안 판매 수 세기"], kpi: `${w.n} 판매 수`, ev, scale: food ? cost(TOOL.taste.n, TOOL.taste.lo, TOOL.taste.hi) : cost("진열 바꾸기", 0, 0) });
+    else if (w.p != null && medP && w.p > medP * 1.3) P.push({ tool: "x", t: `'${w.n}' 작은 용량으로 다시 내놓기`, why: why0 + " 다른 품목보다 비싸 처음 사는 손님이 망설일 수 있다.", who: "처음 오는 손님",
+      todo: `${w.n}${jo(w.n, "을")} 지금의 절반 양으로 약 ${won(w.p * 0.55)}에 판다. 원래 크기는 그대로 둔다.\n가격표에 '맛보기 크기'라고 적는다.`, steps: ["1단계: 작은 용량 가격·포장 정하기", "2단계: 2주 판매 수와 원래 크기 판매 수 비교"], kpi: `${w.n} 작은 용량 판매 수`, ev, scale: cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi) });
+    else P.push({ tool: "x", t: `'${w.n}' ${food ? "맛보기" : "직접 보여 주기"}${jo(food ? "맛보기" : "직접 보여 주기", "과")} 앞줄 진열`, why: why0 + " 가격은 무난한데 덜 팔려, 손님 눈에 덜 띄는 것일 수 있다(가설).", who: "지나가는 손님",
+      todo: `${w.n}${jo(w.n, "을")} ${best.n} 옆 앞줄로 옮긴다.\n${food ? "손님이 몰리는 시간에 맛보기를 내놓는다." : "쓰는 모습을 보여 주거나 견본을 꺼내 둔다."}\n2주 동안 판매 수를 센다.`, steps: ["1단계: 진열 옮기고 맛보기·견본 준비", "2단계: 2주 동안 판매 수 세기"], kpi: `${w.n} 판매 수`, ev, scale: food ? cost(TOOL.taste.n, TOOL.taste.lo, TOOL.taste.hi) : cost("진열 바꾸기", 0, 0) });
+  }
+  // 4) 세트: 실제로 같이 산 짝이 있으면 그것, 없으면 잘 팔리는 품목 + 덜 팔리는 품목
+  const pr = res.pairs && res.pairs[0] && res.pairs[0][2] >= 3 ? res.pairs[0] : null;
+  if (pr) P.push({ tool: "x", t: `자주 같이 사는 '${pr[0]}'·'${pr[1]}' 세트`, why: `영수증 ${res.nRcpt}건 가운데 ${pr[2]}건에서 함께 샀다. 한 영수증에 평균 ${res.perRcpt.toFixed(1)}개 품목.`, who: "이미 둘을 같이 사는 손님",
+    todo: `${pr[0]}+${pr[1]} 세트를 따로 사는 것보다 조금 싸게 만들어 가격표 맨 위에 쓴다.\n세트에 이름을 붙여 부르기 쉽게 한다.`, steps: ["1단계: 세트 가격·이름 정하기", "2단계: 2주 동안 세트 판매 수 세기"], kpi: "세트 판매 수, 영수증당 품목 수", ev, scale: cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi) });
+  else if (best && weak[0]) P.push({ tool: "x", t: `'${best.n}' + '${weak[0].n}' 세트`, why: `잘 팔리는 ${best.n}에 덜 팔리는 ${weak[0].n}${jo(weak[0].n, "을")} 붙여, 이미 오는 손님이 함께 사게 한다(가설).`, who: `${best.n}${jo(best.n, "을")} 사러 온 손님`,
+    todo: `${best.n}${jo(best.n, "을")} 사는 손님에게 ${weak[0].n}${jo(weak[0].n, "을")} 조금 싸게 묶어 판다${best.p && weak[0].p ? `(예: 따로 ${won(best.p + weak[0].p)} → 세트 ${won(best.p + weak[0].p * 0.8)})` : ""}.\n가격표 맨 위에 세트를 쓴다.`, steps: ["1단계: 세트 가격 정하고 가격표 바꾸기", "2단계: 2주 동안 세트 판매 수 세기"], kpi: `세트 판매 수, ${weak[0].n} 판매 수`, ev, scale: cost(TOOL.pack.n, TOOL.pack.lo, TOOL.pack.hi) });
+  // 5) 남는 몫이 적은 1위 품목
+  if (best && best.mr != null && best.mr < 0.25) P.push({ tool: "x", t: `'${best.n}' 남는 몫 늘리기`, why: `1위 품목인데 남는 몫이 ${pct(best.mr, 0)}로 적다. 많이 팔수록 바쁘기만 할 수 있다.`, who: `${best.n}${jo(best.n, "을")} 사러 온 손님`,
+    todo: `가격을 바로 올리기보다 ${best.n}에 남는 몫이 큰 품목을 곁들인 세트를 만든다.\n재료를 묶어 사거나 포장 크기를 바꿔 원가를 줄일 곳을 찾는다.`, steps: ["1단계: 원가 항목 다시 적고 세트 구성 정하기", "2단계: 2주 동안 남는 몫 비교"], kpi: `${best.n} 남는 몫, 세트 판매 수`, ev, scale: cost("세트 구성·원가 점검", 0, 0) });
+  // 6) 신상품 아이디어 (업종_신상품아이디어.csv): 잘 팔리는 품목 이름과 시장 성격에 맞는 줄을 고른다
+  const tops = items.filter((i) => i.g === "A").slice(0, 3);
+  const cand = IDEAS.filter((r) => r[0] === ci && (!r[2] || r[2] === ty)).map((r) => {
+    const rx = r[1] ? new RegExp(r[1]) : null, hit = rx ? tops.find((i) => rx.test(i.n)) : null;
+    return { r, hit, s: rx && !hit ? -1 : (hit ? 2 : 0) + (r[2] && r[2] === ty ? 1 : 0) };
+  }).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, 2);
+  for (const { r, hit } of cand) {
+    const lv = tier === 3 && BASE_UP.pack && BASE_UP.pack[3] ? BASE_UP.pack[3] : null;
+    P.push({ tool: "x", t: `신상품 시험: ${r[3]}`, why: `${hit ? `'${hit.n}'${jo(hit.n, "이")} 잘 팔려(${shTxt(hit)}) 같은 재료·손님으로 넓힐 수 있다. ` : ""}${r[4]}${r[2] ? ` · 시장 성격 '${r[2]}'에 맞춘 아이디어` : ""} (설계자 가설).`, who: ty ? TARGET[ty] : "새 손님",
+      todo: `${r[3]}${jo(r[3], "을")} 2주 동안 하루 정해 둔 양만 시험 판매한다.\n${best ? `${best.n} 옆에 두고, ` : ""}다 팔리는 시간을 적는다.\n반응이 좋으면 정식 메뉴로 올리고 숏폼·지도 앱 사진에 넣는다.`,
+      steps: ["1단계: 재료·가격·하루 수량 정하고 시험 판매", "2단계: 2주 판매 수와 다 팔린 시간 보고 계속할지 정하기"], kpi: "시험 판매 수, 다 팔린 날 수", ev: "가설(업종_신상품아이디어.csv, 설계자 가설)",
+      scale: lv ? cost(lv.n, lv.lo, lv.hi) : cost("신상품 시험 판매(재료·포장)", 10, 30) });
+  }
+  // 7) 요일·시간대
+  if (res.dowAvg) {
+    const open = res.dowAvg.map((v, k) => [v, k]).filter(([v]) => v != null && v > 0), avg = open.reduce((s, [v]) => s + v, 0) / (open.length || 1);
+    const low = open.sort((a, b) => a[0] - b[0])[0];
+    if (low && low[0] < avg * 0.8) P.push({ tool: "x", t: `손님이 적은 ${DOW[low[1]]}요일에 '${best.n}' 소식 보내기`, why: `${DOW[low[1]]}요일 하루 ${res.key === "rev" ? "매출" : "판매량"}이 평균의 ${pct(low[0] / avg, 0)}로 가장 적다.`, who: "카카오톡 채널·당근 이웃",
+      todo: `${DOW[low[1]]}요일 오전에 카카오톡 채널·당근 소식으로 '${DOW[low[1]]}요일만' ${best.n} 혜택(덤이나 작은 할인)을 알린다.\n4주 동안 ${DOW[low[1]]}요일 매출을 다른 요일과 비교한다.`, steps: ["1단계: 채널 만들고 혜택 정하기", `2단계: 4주 동안 ${DOW[low[1]]}요일 매출 비교`], kpi: `${DOW[low[1]]}요일 매출, 쿠폰 사용 수`, ev, scale: cost(TOOL.coupon.n, TOOL.coupon.lo, TOOL.coupon.hi) });
+  }
+  if (res.hour) {
+    const pk = res.hour.map((v, h) => [v, h]).sort((a, b) => b[0] - a[0])[0];
+    if (pk && pk[0] > 0) P.push({ tool: "x", t: `가장 바쁜 ${pk[1]}시 전에 '${best.n}' 미리 담아 두기`, why: `${pk[1]}시대 ${res.key === "rev" ? "매출" : "판매량"}이 하루 중 가장 많다(${pct(pk[0] / res.hour.reduce((s, v) => s + v, 0), 0)}). 기다리다 돌아가는 손님을 줄인다.`, who: "바쁜 시간에 오는 손님",
+      todo: `${pk[1]}시 30분 전까지 ${best.n}${jo(best.n, "을")} 미리 포장해 두고, '바로 가져가는 ${best.n}' 안내를 붙인다.\n전화·카카오톡 예약 주문을 받아 둔다.`, steps: ["1단계: 미리 담을 양 정하기", "2단계: 2주 동안 바쁜 시간 판매 수 비교"], kpi: `${pk[1]}시대 판매 수`, ev, scale: cost("미리 포장·예약 주문", 0, 0) });
+  }
+  // 8) 손님 후기
+  if (rv) {
+    const NEG = { "맛·신선도": ["맛 지적이 나온 품목 점검", "후기에서 아쉽다고 한 품목의 재료·조리법·보관을 다시 점검한다.\n고친 뒤 후기 답글로 바뀐 점을 알린다."], "양·가격": ["가격 부담 줄이는 작은 용량·세트", "비싸다는 후기가 나온 품목에 작은 용량이나 세트 가격을 더한다.\n가격표에 양(g·개수)을 함께 적는다."], "친절·인심": ["응대 문구 정하기", "인사·권하는 말·마무리 말을 한 줄씩 정해 계산대에 붙여 둔다."], "기다림": ["바쁜 시간 미리 포장·예약 주문", "손님이 몰리는 시간 전에 미리 포장해 두고, 전화·카카오톡 예약 주문을 받는다."], "위생·청결": ["청결이 보이게 하기", "조리대·매대를 손님이 볼 수 있게 정리하고, 장갑·위생모를 쓴 모습을 사진으로 올린다."], "포장·들고 다니기": ["들고 다니기 좋은 용기로 바꾸기", "국물이 새지 않고 한 손에 드는 용기로 바꾼다."], "주차·찾아오기": ["찾아오는 길 사진 올리기", `지도 앱에 ${m.n} 입구에서 가게까지 오는 길을 사진 3장으로 올린다.${m.park === 0 ? " 이 시장은 전용 고객주차장이 없어 가까운 공영주차장도 적는다." : ""}`] };
+    const neg = rv.t.filter((x) => x.neg).sort((a, b) => b.neg - a.neg)[0], pos = rv.t.filter((x) => x.pos).sort((a, b) => b.pos - a.pos)[0];
+    if (neg && NEG[neg.k]) P.push({ tool: "x", t: `후기 아쉬움 '${neg.k}': ${NEG[neg.k][0]}`, why: `후기 ${rv.n}줄 가운데 ${neg.neg}줄이 '${neg.k}'${jo(neg.k, "을")} 아쉬워했다.`, who: "후기를 보고 오는 손님", todo: NEG[neg.k][1], steps: ["1단계: 고칠 점 정하고 바로 고치기", "2단계: 4주 뒤 같은 주제 아쉬움 후기 수 비교"], kpi: `'${neg.k}' 아쉬움 후기 수`, ev, scale: cost("후기 반영", 0, 0) });
+    if (pos) P.push({ tool: "x", t: `칭찬받은 '${pos.k}'${jo(pos.k, "을")} 가게 문구로`, why: `후기 ${rv.n}줄 가운데 ${pos.pos}줄이 '${pos.k}'${jo(pos.k, "을")} 칭찬했다.${rv.ment[0] ? ` 가장 많이 나온 품목은 '${rv.ment[0].n}'(${rv.ment[0].c}줄).` : ""}`, who: "처음 오는 손님",
+      todo: `손님이 쓴 칭찬 문장 1~2개를 그대로 입간판·지도 앱 소개 첫 줄에 옮긴다.${rv.ment[0] ? `\n${rv.ment[0].n} 사진 옆에 붙인다.` : ""}`, steps: ["1단계: 칭찬 문장 고르고 입간판·소개 바꾸기", "2단계: 2주 동안 처음 온 손님 수 세기"], kpi: "처음 온 손님 수", ev, scale: cost(TOOL.sign.n, TOOL.sign.lo, TOOL.sign.hi) });
+  }
+  // 9) 이웃 점포와 함께 (함께 사는 업종 짝, 업종_경쟁표.csv)
+  const partner = compOf(ci).with.map((j) => cats[j]).filter((x) => x && !sameComp(ci, x.i) && x.count >= 1).sort((a, b) => (b.inS || 0) - (a.inS || 0))[0];
+  if (best && partner) P.push({ tool: "x", coop: true, t: `이웃 ${partner.name} 점포와 '${best.n}' 묶음`, why: `${partner.name}${jo(partner.name, "과")} ${c.name}${jo(c.name, "은")} 같은 손님이 함께 사는 업종(가설). 시장 안 ${partner.name} 약 ${Math.round(partner.count)}곳(계산값). 내 1위 품목으로 묶어야 손님이 반응한다.`,
+    who: "한 번에 여러 가지를 사려는 손님", todo: `가까운 ${partner.name} 점포 한 곳과 ${best.n}${jo(best.n, "을")} 넣은 묶음을 만든다.\n두 가게에 같은 안내를 붙이고, 누가 얼마를 할인할지 미리 정한다.`, steps: ["1단계: 이웃 점포와 묶음 구성·가격·나누는 방법 정하기", "2단계: 2주 동안 묶음 판매 수 세기"], kpi: "묶음 판매 수", ev: "가설(함께 사는 업종 짝은 설계자 가설)", scale: cost(TOOL.bundle.n, TOOL.bundle.lo, TOOL.bundle.hi) });
+  return P;
+}
+
+/* ---- 화면 ---- */
+function myBars(rows, f, extra) {
+  const mx = Math.max(1e-9, ...rows.map((r) => r[1] || 0));
+  return `<div class="bars">${rows.map(([l, v, tag, me]) => `<div class="brow${me ? " me" : ""}"><span title="${esc(l)}">${esc(l)}</span><span class="bb"><span class="b1" style="width:${((v || 0) / mx * 100).toFixed(1)}%"></span></span><span class="tag">${tag != null ? tag : f(v)}</span></div>`).join("")}</div>${extra || ""}`;
+}
+function myText(res, rv) {
+  const L = [`[내 가게 판매 기록 요약] 기간 ${res.days ? res.days + "일" : "미상"}, 품목 ${res.items.length}개, 기준 ${res.key === "rev" ? "매출" : "판매량"}`];
+  for (const i of res.items.slice(0, 15)) L.push(`${i.rk}. ${i.n}: 판매 ${fmt(i.q)}개${i.rev != null ? `, 매출 ${won(i.rev)}` : ""}${i.p != null ? `, 평균 가격 ${won(i.p)}` : ""}, 비중 ${pct(i.sh, 1)}, 등급 ${i.g}${i.mr != null ? `, 남는 몫 ${pct(i.mr, 0)}` : ""}`);
+  if (res.dowAvg) L.push("요일별 하루 평균: " + res.dowAvg.map((v, k) => `${DOW[k]} ${v == null ? "–" : fmt(v)}`).join(", "));
+  if (res.hour) L.push("시간대: " + res.hour.map((v, h) => v ? `${h}시 ${fmt(v)}` : null).filter(Boolean).join(", "));
+  if (res.month) L.push("월별: " + res.month.map(([k, v]) => `${k} ${fmt(v)}`).join(", "));
+  if (res.pairs && res.pairs.length) L.push(`영수증 ${res.nRcpt}건, 영수증당 품목 ${res.perRcpt.toFixed(1)}개${res.ticket ? `, 객단가 ${won(res.ticket)}` : ""}, 자주 같이 산 짝: ${res.pairs.map((p) => `${p[0]}+${p[1]} ${p[2]}건`).join(", ")}`);
+  if (rv) L.push(`손님 후기 ${rv.n}줄: ${rv.t.filter((x) => x.pos || x.neg).map((x) => `${x.k} 칭찬 ${x.pos}·아쉬움 ${x.neg}`).join(", ")}`);
+  return L.join("\n");
+}
+function myResult() {
+  const { m, cats } = MC, my = state.my, { tx, err } = myTx();
+  if (err) return `<p class="notice">${esc(err)}</p>`;
+  const res = myAgg(tx), rv = myReviews(my.review, res.items), plans = myPlans(res, rv, m, cats, state.cat, state.ctx);
+  state.my.last = { res, rv, plans };
+  const it = res.items, unit = res.key === "rev" ? (v) => won(v) : (v) => fmt(v) + "개";
+  const tiles = [["기간", res.days ? `${res.days}일` : "–", res.days ? (res.dow ? "판매 기록 날짜 기준" : "직접 입력") : "날짜 열 없음"], ["품목", `${it.length}개`, `A등급 ${it.filter((i) => i.g === "A").length}개`],
+    [res.key === "rev" ? "총매출" : "총 판매량", unit(res.total), res.days ? `하루 평균 ${unit(res.total / res.days)}` : ""],
+    res.nRcpt ? ["객단가", res.ticket ? won(res.ticket) : "–", `영수증 ${fmt(res.nRcpt)}건 · 평균 ${res.perRcpt.toFixed(1)}개`] : ["1위 품목", esc(it[0].n), pct(it[0].sh, 0)]];
+  let h = (res.warn.length ? `<p class="notice">${res.warn.map(esc).join("<br>")}</p>` : "")
+    + `<div class="tiles" style="margin-top:0">${tiles.map(([k, v, s]) => `<div class="tile"><span>${k}</span><b>${v}</b><small>${s}</small></div>`).join("")}</div>`
+    + `<p class="sec"><span>품목 순위 (${res.key === "rev" ? "매출" : "판매량"} 기준)</span><span>A: 누적 70%까지 · B: 90%까지 · C: 나머지</span></p>`
+    + myBars(it.slice(0, 12).map((i) => [i.n, i[res.key], `${pct(i.sh, 0)} <span class="grade g${i.g}">${i.g}</span>`, i.rk === 1]), unit, it.length > 12 ? `<p class="sub">외 ${it.length - 12}개 품목</p>` : "");
+  if (res.hasCost) {
+    const mq = median(it.map((i) => i.sh)), mm = median(it.map((i) => i.mr));
+    const lab = (i) => i.mr == null ? "–" : i.sh >= mq ? (i.mr >= mm ? "효자 (많이 팔리고 많이 남음)" : "손님 부르는 품목 (많이 팔리나 적게 남음)") : (i.mr >= mm ? "숨은 보석 (덜 팔리나 많이 남음)" : "점검 대상 (덜 팔리고 적게 남음)");
+    h += `<p class="sec"><span>판매 × 남는 몫</span><span>기준: 내 품목 가운데값</span></p><div class="tablewrap"><table style="min-width:0"><thead><tr><th>품목</th><th class="r">비중</th><th class="r">남는 몫</th><th>구분</th></tr></thead><tbody>${it.slice(0, 12).map((i) => `<tr><td>${esc(i.n)}</td><td class="r">${pct(i.sh, 0)}</td><td class="r">${pct(i.mr, 0)}</td><td>${lab(i)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  if (res.dowAvg) h += `<p class="sec"><span>요일별 하루 평균</span></p>` + myBars([1, 2, 3, 4, 5, 6, 0].map((k) => [DOW[k] + "요일", res.dowAvg[k] || 0, res.dowAvg[k] == null ? "기록 없음" : null]), unit);
+  if (res.hour) { const hs = res.hour.map((v, k) => [k, v]).filter(([, v]) => v > 0); h += `<p class="sec"><span>시간대별 합계</span></p>` + myBars(hs.map(([k, v]) => [`${k}시`, v]), unit); }
+  if (res.month) h += `<p class="sec"><span>월별 합계</span></p>` + myBars(res.month.map(([k, v]) => [k, v]), unit);
+  if (res.pairs && res.pairs.length) h += `<p class="sec"><span>자주 같이 산 품목</span><span>영수증 ${fmt(res.nRcpt)}건</span></p><ul class="plain sub">${res.pairs.map((p) => `<li>${esc(p[0])} + ${esc(p[1])} · ${p[2]}건</li>`).join("")}</ul>`;
+  if (rv) h += `<p class="sec"><span>손님 후기 ${rv.n}줄 (단순 낱말 규칙)</span></p><div class="tablewrap"><table style="min-width:0"><thead><tr><th>주제</th><th class="r">칭찬</th><th class="r">아쉬움</th></tr></thead><tbody>${rv.t.filter((x) => x.pos || x.neg).map((x) => `<tr><td>${x.k}</td><td class="r">${x.pos}</td><td class="r">${x.neg}</td></tr>`).join("") || `<tr><td colspan="3">주제 낱말이 나온 후기가 없습니다.</td></tr>`}</tbody></table></div>`;
+  h += `<p class="sec" style="margin-top:14px"><span>💡 내 판매 기록으로 고른 방안 · ${plans.length}개</span><span>${esc(BUDGETS[tierOf(state.ctx.budget) - 1])} · ${esc(effType(m) || "성격 미정")}</span></p>`
+    + `<p class="sub">잘 팔리는 품목은 더 앞세우고, 덜 팔리는 품목은 원인을 짐작해 처방합니다. 시장 성격과 내 업종 판정, 고른 예산 구간을 함께 반영했습니다.</p>`
+    + `<div class="plans">${planGroups(plans)}</div>`
+    + (hasAI() ? `<div class="row" style="justify-content:flex-start"><button class="btn dark" id="my-ai" type="button">AI 맞춤 분석</button><span class="sub">판매 기록 요약표와 시장 진단만 Claude에 보냅니다.</span></div><div id="my-ai-out" class="askout" hidden></div>` : "")
+    + `<div class="row" style="justify-content:flex-start"><button class="btn" id="my-copy" type="button">분석 결과 복사</button><span class="toast" aria-live="polite"></span></div>`;
+  return h;
+}
+async function myAI() {
+  const out = $("my-ai-out"), { m, cats, ind } = MC, L = state.my.last; out.hidden = false;
+  const prompt = `너는 전통시장 점포 한 곳의 점주를 돕는 마케팅 조언가다. 아래 [시장 진단]과 [내 가게 판매 기록 요약]만 근거로, 이 점주가 할 일을 한국어로 써라.
+- 먼저 잘 팔리는 품목과 덜 팔리는 품목을 한두 문장으로 짚는다. 그다음 ① 잘 팔리는 품목을 더 파는 방법 2개 ② 덜 팔리는 품목을 살리거나 줄이는 방법 2개 ③ 잘 팔리는 품목과 닮은 신상품 아이디어 2개 ④ 이웃 점포와 함께 할 일 1개를 번호 목록으로 쓴다.
+- 시장 성격(${effType(m) || "미정"})의 손님층에 맞춘다. 예: 먹거리·외식형은 조금씩 맛보는 손님(반 인분 컵), 관광지형은 기념·선물 소포장, 생활장보기형은 1~2인 소포장과 단골 알림, 전문상품 목적구매형은 묶음 구매.
+- 방안 하나의 월 비용은 고른 예산 구간(${BUDGETS[tierOf(state.ctx.budget) - 1]}) 안이어야 하고, 상인회·시청의 동의가 필요한 일은 쓰지 않는다.
+- 숫자는 자료에 있는 것만 쓰고, 자료에 없는 사실은 '확인 필요'라고 적는다. 효과를 보장하지 않는다. 마크다운 표와 제목 기호는 쓰지 않는다.
+
+[시장 진단]
+${reportText(m, cats, ind, state.cat, [])}
+
+[내 가게 판매 기록 요약]
+${myText(L.res, L.rv)}`;
+  let sample = null;
+  try { sample = await window.claude.use("sample"); } catch (e) { sample = null; }
+  if (!sample) { out.innerHTML = `<p class="sub">AI 분석은 이 페이지를 Claude 안에서 열었을 때만 쓸 수 있습니다. 위 규칙 기반 방안을 참고해 주세요.</p>`; return; }
+  out.innerHTML = `<div class="row" style="justify-content:flex-start">${badge("AI 답변")}<span class="sub">판매 기록 요약과 시장 진단으로 Claude가 쓴 답입니다. 효과를 보장하지 않습니다.</span></div><p class="atext" id="my-ai-text">분석하는 중…</p>`;
+  try {
+    const r = await sample(prompt, { modelTier: "default", cache: false, onText: ({ text }) => { if (text) $("my-ai-text").textContent = text; } });
+    $("my-ai-text").textContent = r.text || "답을 받지 못했습니다.";
+  } catch (e) {
+    $("my-ai-text").textContent = e && e.code === "not_granted" ? "AI 사용이 허용되지 않았습니다. 위 방안을 참고해 주세요." : e && e.code === "rate_limited" ? "요청이 많아 잠시 뒤 다시 시도해 주세요." : "답을 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.";
+  }
+}
+// 가상 판매 기록(영수증 단위) 만들기: 같은 씨앗이면 늘 같은 결과
+function mySampleCSV(ci) {
+  let s = 20261101 + ci; const rnd = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const items = MY_SAMPLE[ci], wsum = items.reduce((a, x) => a + x[2], 0), pick = () => { let r = rnd() * wsum; for (const x of items) { r -= x[2]; if (r <= 0) return x; } return items[0]; };
+  const dayW = [1.3, 0.6, 0.9, 0.9, 1.0, 1.2, 1.5], hours = [10, 11, 12, 12, 13, 13, 14, 15, 16, 17, 17, 18, 18, 19], L = ["거래일시,영수증번호,상품명,수량,단가,판매금액,원가"];
+  const perDay = Math.max(6, Math.round(wsum / 28 / 1.5)); let no = 1;
+  for (let d = 0; d < 28; d++) {
+    const dt = new Date(2026, 10, 1 + d), n = Math.round(perDay * dayW[dt.getDay()] * (0.8 + rnd() * 0.4));
+    for (let k = 0; k < n; k++) {
+      const h = hours[Math.floor(rnd() * hours.length)], mi = Math.floor(rnd() * 60), stamp = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")} ${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
+      const nItems = rnd() < 0.55 ? 1 : rnd() < 0.7 ? 2 : 3, got = new Set();
+      for (let j = 0; j < nItems; j++) { const x = pick(); if (got.has(x[0])) continue; got.add(x[0]); const q = rnd() < 0.8 ? 1 : 2; L.push(`${stamp},R${String(no).padStart(5, "0")},"${x[0]}",${q},${x[1]},${x[1] * q},${x[3]}`); }
+      no++;
+    }
+  }
+  return L.join("\n");
+}
+function myLoadRows(rows, name) {
+  const hi = rows.findIndex((r) => r.filter((x) => toStr(x) !== "").length >= 2);
+  const body = hi < 0 ? [] : rows.slice(hi);
+  state.my.file = { name, rows: body, map: guessMap((body[0] || []).map(toStr)) };
+}
+async function myReadFile(file) {
+  const st = $("my-fstat"); if (st) st.textContent = "읽는 중…";
+  try {
+    if (/\.xls$/i.test(file.name)) throw new Error("xls");
+    if (file.size > 20 * 1024 * 1024) throw new Error("big");
+    const buf = await file.arrayBuffer();
+    const isZip = new Uint8Array(buf.slice(0, 2))[0] === 0x50 && new Uint8Array(buf.slice(0, 2))[1] === 0x4b;
+    const rows = isZip ? await readXlsx(buf) : parseCSV(decodeText(buf));
+    if (rows.length < 2) throw new Error("empty");
+    myLoadRows(rows, file.name); state.my.done = false; renderMy();
+  } catch (e) {
+    const msg = e.message === "xls" ? "옛 엑셀 형식(.xls)은 읽지 못합니다. 엑셀에서 '다른 이름으로 저장 → CSV 또는 .xlsx'로 바꿔 올려 주세요."
+      : e.message === "big" ? "파일이 너무 큽니다(20MB 넘음). 기간을 나눠 올려 주세요."
+      : e.message === "empty" ? "표에서 읽을 줄을 찾지 못했습니다. 첫 줄에 열 이름이 있는 표인지 확인해 주세요."
+      : "파일을 읽지 못했습니다. CSV나 .xlsx 파일인지 확인해 주세요. (PDF·한글·사진은 읽지 못합니다)";
+    if (st) st.textContent = msg; else alert(msg);
+  }
+}
+function myInputHTML() {
+  const my = state.my, ci = state.cat;
+  if (my.tab === "manual") return `<p class="sub">품목마다 가격과 일정 기간 동안 판 개수를 적어 주세요. 원가를 적으면 남는 몫까지 봅니다.</p>
+    <div class="tablewrap"><table class="mytbl"><thead><tr><th>품목</th><th>가격(원)</th><th>판매량(개)</th><th>원가(원, 선택)</th><th></th></tr></thead><tbody>
+    ${my.rows.map((r, k) => `<tr>${["n", "p", "q", "c"].map((f) => `<td><input data-r="${k}" data-f="${f}" ${f === "n" ? 'type="text"' : 'type="number" min="0" inputmode="numeric"'} value="${esc(r[f] ?? "")}" aria-label="${{ n: "품목", p: "가격", q: "판매량", c: "원가" }[f]} ${k + 1}"></td>`).join("")}<td><button type="button" class="x" data-del="${k}" aria-label="${k + 1}번째 줄 지우기">×</button></td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="row" style="justify-content:flex-start"><button class="btn" type="button" id="my-add">＋ 줄 추가</button><label class="sub">기간 <input id="my-days" type="number" min="1" value="${esc(my.days)}" style="width:5em"> 일 동안 판 개수</label></div>`;
+  if (my.tab === "file") {
+    const f = my.file;
+    return `<p class="sub">포스기·배달앱·장부에서 내려받은 판매 기록(CSV, 엑셀 .xlsx)을 올려 주세요. 열 이름을 보고 품목·수량·금액·날짜를 자동으로 찾고, 틀리면 아래에서 고칠 수 있습니다.</p>
+      <div class="row" style="justify-content:flex-start"><label class="btn" for="my-file">파일 고르기</label><input id="my-file" type="file" accept=".csv,.xlsx,.txt,.tsv" hidden>
+        <button class="btn" type="button" id="my-fsample">가상 판매 기록 불러오기</button><button class="btn" type="button" id="my-tpl">양식 CSV 받기</button></div>
+      <p class="sub" id="my-fstat">${f ? `✓ ${esc(f.name)} · ${fmt(f.rows.length - 1)}줄` : "아직 올린 파일이 없습니다."}</p>
+      ${f ? `<div class="mymap">${MY_ROLES.map(([r, l, req]) => `<label class="field"><span class="lab">${l}${req ? " *" : ""}</span><select data-role="${r}"><option value="-1">(없음)</option>${f.rows[0].map((hd, k) => `<option value="${k}"${f.map[r] === k ? " selected" : ""}>${esc(toStr(hd) || `${k + 1}번째 열`)}</option>`).join("")}</select></label>`).join("")}</div>
+        <div class="tablewrap"><table><thead><tr>${f.rows[0].map((hd) => `<th>${esc(toStr(hd))}</th>`).join("")}</tr></thead><tbody>${f.rows.slice(1, 4).map((r) => `<tr>${f.rows[0].map((_, k) => `<td>${esc(toStr(r[k]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+        <p class="sub">위는 처음 3줄 미리 보기입니다. 날짜·시간이 있으면 요일·시간대를, 영수증 번호가 있으면 함께 산 품목과 객단가를 봅니다.</p>` : ""}`;
+  }
+  return `<p class="sub">지도 앱·배달앱 후기를 한 줄에 하나씩 붙여 넣으세요. 맛·가격·친절·기다림·청결·포장·주차 낱말을 세어 판매 기록 분석에 함께 반영합니다.</p>
+    <textarea id="my-rv" rows="7" placeholder="예: 떡볶이 진짜 맛있어요&#10;주말엔 줄이 길어서 오래 기다렸어요">${esc(my.review)}</textarea>
+    <div class="row" style="justify-content:flex-start"><button class="btn" type="button" id="my-rvsample">가상 후기 넣기</button><span class="sub">후기만으로는 분석하지 않습니다. 판매 기록(직접 입력이나 파일)과 함께 씁니다.</span></div>`;
+}
+function renderMy() {
+  const box = $("my-card"); if (!box) return;
+  const my = state.my, m = MC.m;
+  box.innerHTML = `<div class="ch"><h2>📒 내 가게 자료로 분석</h2><span class="right">자료는 이 브라우저 안에서만 계산합니다</span></div>
+    <p class="sub">판매 기록을 넣으면 잘 팔리는 품목과 덜 팔리는 품목을 견줘, ${esc(m.n)}(${esc(effType(m) || "성격 미정")})의 손님층과 내 업종 ${LABELS[state.cat]}에 맞는 방안을 드립니다.</p>
+    <div class="mytabs" role="group" aria-label="자료 넣는 방법">${[["manual", "✍️ 직접 입력"], ["file", "📂 파일 올리기 (CSV·엑셀)"], ["review", `💬 손님 후기${my.review.trim() ? " ✓" : ""}`]].map(([k, l]) => `<button type="button" data-mt="${k}" aria-pressed="${my.tab === k}">${l}</button>`).join("")}</div>
+    <div class="myin">${myInputHTML()}</div>
+    <div class="row" style="justify-content:flex-start;margin-top:10px">${my.tab === "manual" ? `<button class="btn" type="button" id="my-sample">가상 예시 넣기</button>` : ""}<button class="btn primary" type="button" id="my-go">분석하기 →</button></div>
+    <div class="myout" id="my-out"${my.done ? "" : " hidden"}>${my.done ? myResult() : ""}</div>`;
+  box.querySelectorAll("[data-mt]").forEach((b) => b.addEventListener("click", () => { my.tab = b.dataset.mt; if (my.tab !== "review") my.src = my.tab; renderMy(); }));
+  const tb = box.querySelector(".mytbl");
+  if (tb) tb.addEventListener("input", (e) => { const t = e.target; if (t.dataset.r != null) my.rows[+t.dataset.r][t.dataset.f] = t.value; });
+  if (tb) tb.addEventListener("click", (e) => { const b = e.target.closest("[data-del]"); if (!b) return; my.rows.splice(+b.dataset.del, 1); if (!my.rows.length) my.rows.push({}); renderMy(); });
+  if ($("my-add")) $("my-add").addEventListener("click", () => { my.rows.push({}); renderMy(); });
+  if ($("my-days")) $("my-days").addEventListener("input", (e) => { my.days = e.target.value; });
+  if ($("my-sample")) $("my-sample").addEventListener("click", () => { my.rows = MY_SAMPLE[state.cat].map(([n, p, q, c]) => ({ n, p, q, c })); my.days = 28; my.done = false; renderMy(); });
+  if ($("my-file")) $("my-file").addEventListener("change", (e) => { const f = e.target.files && e.target.files[0]; if (f) myReadFile(f); });
+  if ($("my-fsample")) $("my-fsample").addEventListener("click", () => { myLoadRows(parseCSV(mySampleCSV(state.cat)), `가상_판매기록_${LABELS[state.cat]}.csv`); my.done = false; renderMy(); });
+  if ($("my-tpl")) $("my-tpl").addEventListener("click", () => {
+    const t = "﻿거래일시,영수증번호,상품명,수량,단가,판매금액,원가\n2026-11-01 12:30,R00001,떡볶이,1,5000,5000,1500\n2026-11-01 12:30,R00001,순대,1,5000,5000,2200\n";
+    const fn = "판매기록_양식.csv", plain = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/csv;charset=utf-8" })); a.download = fn; document.body.appendChild(a); a.click(); a.remove(); };
+    // Claude 안에서는 downloads 기능으로 저장한다(일반 다운로드 링크가 막혀 있음). 파일로 열면 보통 링크로 받는다.
+    if (window.claude && window.claude.use) window.claude.use("downloads").then((dl) => dl ? dl.save({ filename: fn, data: t }).catch(() => {}) : plain()).catch(plain);
+    else plain();
+  });
+  box.querySelectorAll("[data-role]").forEach((s) => s.addEventListener("change", () => { my.file.map[s.dataset.role] = +s.value; my.done = false; $("my-out").hidden = true; }));
+  if ($("my-rv")) $("my-rv").addEventListener("input", (e) => { my.review = e.target.value; });
+  if ($("my-rvsample")) $("my-rvsample").addEventListener("click", () => { const n = MY_SAMPLE[state.cat].map((x) => x[0].replace(/\(.*\)/, "")); my.review = MY_REVIEW_SAMPLE.map((s) => s.replace("{0}", n[0]).replace("{1}", n[1]).replace("{2}", n[n.length - 1])).join("\n"); renderMy(); });
+  $("my-go").addEventListener("click", () => { my.done = true; renderMy(); $("my-out").scrollIntoView({ behavior: "smooth", block: "start" }); });
+  if ($("my-copy")) $("my-copy").addEventListener("click", (e) => { const L = my.last; copyText(myText(L.res, L.rv) + "\n\n[방안]\n" + L.plans.map((p, k) => `${k + 1}. ${p.t}\n${p.todo}\n근거: ${p.why}\n비용: ${p.scale}\n확인 지표: ${p.kpi}`).join("\n\n"), e.currentTarget); });
+  if ($("my-ai")) $("my-ai").addEventListener("click", myAI);
+}
+
 /* ================= 운영 상인: 오른쪽 ================= */
 let MC = null;
 function keyTarget(m, cats, ci) {
@@ -1054,8 +1559,9 @@ function renderMerchant() {
   const ind = indicators(m), cats = LABELS.map((_, i) => judgeCat(m, i)), noData = !m.nin;
   const myPlans = noData ? [] : buildMyPlans(m, cats, ind, state.cat, state.ctx, state.tgt);
   MC = { m, ind, cats, myPlans, noData };
-  $("col-mid").innerHTML = diagCard(m, ind) + compCard(m, cats) + webCard(m) + mapCard("점을 누르면 그 시장을 진단합니다. 색은 2017~2023년 시장 흐름입니다.");
-  bindMap((x) => { state.code = x.c; if ($("q")) $("q").value = x.n; renderMerchant(); }); drawMap(); setLegend();
+  state.my ||= { tab: "manual", src: "manual", rows: Array.from({ length: 5 }, () => ({})), days: 28, file: null, review: "", done: false };
+  $("col-mid").innerHTML = diagCard(m, ind) + compCard(m, cats) + webCard(m) + `<section class="card mycard" id="my-card"></section>`;
+  renderMy();
   renderMerchantOut();
 }
 function renderMerchantOut() {
